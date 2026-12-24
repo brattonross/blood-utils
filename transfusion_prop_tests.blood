@@ -1,0 +1,185 @@
+namespace transfusion
+
+priv const PATH_ALPHABET: str = "abcXYZ012 ._-+"
+
+priv fn gen_path(mut t: std.Tape) -> str {
+    let out: str = "/"
+    let segs: u64 = t.uint_span(1u64, 4u64)
+    for si in 0u64..segs {
+        if si > 0u64 { out.push("/") }
+        let len: u64 = t.uint_span(1u64, 10u64)
+        for _ in 0u64..len {
+            let idx: u64 = t.pick(PATH_ALPHABET.len())
+            out.push_byte(PATH_ALPHABET.byte(idx) & 127u8)
+        }
+    }
+    out
+}
+
+priv fn gen_keywords(mut t: std.Tape, path: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let count: u64 = t.uint_span(0u64, 3u64)
+    if path.len() == 0u64 { return out }
+    for _ in 0u64..count {
+        let start: u64 = t.uint_span(0u64, path.len() - 1u64)
+        let maxlen: u64 = if path.len() - start > 6u64 { 6u64 } else { path.len() - start }
+        let len: u64 = t.uint_span(1u64, maxlen)
+        out.push(path[start..start + len].clone())
+    }
+    out
+}
+
+test "property: random databases serialize and parse back identically" {
+    verify.property(
+        name: "transfusion_db_roundtrip",
+        seed: 0x627a_6f78_6964_6531u64,
+        trials: 2000u64,
+        shrink_replays: 128u64,
+    ) { mut t =>
+        let n: u64 = t.uint_span(0u64, 12u64)
+        let entries: Vec<Entry> = Vec.with_capacity(n)
+        for _ in 0u64..n {
+            let cents: u64 = t.uint_span(1u64, 999_999_999u64)
+            let ts: u64 = t.uint_span(0u64, 2_000_000_000u64)
+            entries.push(Entry {
+                path: gen_path(mut t),
+                rank: cents.to_f64() / 100.0,
+                last_accessed: ts,
+            })
+        }
+        let text: str = serialize_db(entries.view_of())
+        let parsed: Vec<Entry> = parse_db(text.clone()) ?? Vec.new()
+        if parsed.len() != entries.len() { return false }
+        for i in 0u64..entries.len() {
+            if parsed[i].path != entries[i].path { return false }
+            if parsed[i].last_accessed != entries[i].last_accessed { return false }
+            if rank_field(parsed[i].rank) != rank_field(entries[i].rank) { return false }
+        }
+        serialize_db(parsed.view_of()) == text
+    }
+}
+
+test "property: arbitrary ascii database text never traps the parser" {
+    verify.property(
+        name: "transfusion_parse_db_fuzz",
+        seed: 0x627a_6f78_6964_6532u64,
+        trials: 5000u64,
+        shrink_replays: 128u64,
+    ) { mut t =>
+        let text: str = t.ascii(160u64)
+        let entries: Vec<Entry> = parse_db(text) ?? Vec.new()
+        let _ = serialize_db(entries.view_of())
+        true
+    }
+}
+
+test "property: arbitrary CLI argument words either parse or fail with a usage fault" {
+    let vocabulary: [str; 18] = [
+        "add", "query", "remove", "init", "fish", "bash", "zsh",
+        "--help", "-h", "--version", "-V", "--score", "-s", "--list",
+        "-a", "--all", "--exclude", "--",
+    ]
+    verify.property(
+        name: "transfusion_parse_args_fuzz",
+        seed: 0x627a_6f78_6964_6533u64,
+        trials: 4000u64,
+        shrink_replays: 128u64,
+    ) { mut t =>
+        let n: u64 = t.uint_span(0u64, 8u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0u64..n {
+            if t.bool() {
+                let idx: u64 = t.pick(vocabulary.len())
+                args.push(vocabulary[idx].clone())
+            } else {
+                args.push(t.ascii(16u64))
+            }
+        }
+        let parsed: Result<Command, Fault> = try {
+            Result.Ok { value: parse_args(args)? }
+        } catch {
+            f => Result.Err { error: f },
+        }
+        match parsed {
+            Result.Ok { value } => match value {
+                Command.Init { hook, .. } => hook == "pwd" || hook == "prompt" || hook == "none",
+                _ => true,
+            },
+            Result.Err { error } => match error {
+                Fault.Usage { .. } => true,
+                Fault.Unsupported { .. } => true,
+                Fault.Io { .. } => false,
+                Fault.Malformed { .. } => false,
+                Fault.NotFound => false,
+                Fault.AlreadyOnly => false,
+                Fault.NotDir { .. } => false,
+                Fault.NotInDb { .. } => false,
+                Fault.Fzf { .. } => false,
+                Fault.Cancelled => false,
+            },
+        }
+    }
+}
+
+test "property: score is positive, rank-linear, and non-increasing with age" {
+    verify.property(
+        name: "transfusion_score_props",
+        seed: 0x627a_6f78_6964_6534u64,
+        trials: 3000u64,
+        shrink_replays: 128u64,
+    ) { mut t =>
+        let cents: u64 = t.uint_span(1u64, 9_999_999u64)
+        let rank: f64 = cents.to_f64() / 100.0
+        let now: u64 = t.uint_span(0u64, 2_000_000_000u64)
+        let age: u64 = t.uint_span(0u64, 3_000_000u64)
+        let last: u64 = if now > age { now - age } else { 0u64 }
+        let s1: f64 = score_of(rank, last, now)
+        let s2: f64 = score_of(rank * 2.0, last, now)
+        if !(s1 > 0.0) { return false }
+        if std.f64.abs(s2 - s1 * 2.0) > std.f64.abs(s1) * 0.000000001 + 0.000000001 { return false }
+        let older_age: u64 = age + t.uint_span(0u64, 100_000u64)
+        let older_last: u64 = if now > older_age { now - older_age } else { 0u64 }
+        let s3: f64 = score_of(rank, older_last, now)
+        s3 <= s1
+    }
+}
+
+test "property: lexical path resolution is absolute, normalized and idempotent" {
+    verify.property(
+        name: "transfusion_resolve_lexical_props",
+        seed: 0x627a_6f78_6964_6535u64,
+        trials: 3000u64,
+        shrink_replays: 128u64,
+    ) { mut t =>
+        let cwd: str = gen_path(mut t)
+        let rel: str = gen_path(mut t)
+        let rel_body: str = if rel.len() > 1u64 { rel[1u64..rel.len()].clone() } else { rel.clone() }
+        let joined: str = if t.bool() { rel.clone() } else { rel_body }
+        let got: str = resolve_lexical(cwd, joined)
+        if !got.starts_with("/") { return false }
+        if got.len() > 1u64 && got.ends_with("/") { return false }
+        if got.contains("//") || got.contains("/./") || got.contains("/../") { return false }
+        if got == "/." || got == "/.." { return false }
+        resolve_lexical("/different", got) == got
+    }
+}
+
+test "property: keyword matching obeys append, prefix and empty-query invariants" {
+    verify.property(
+        name: "transfusion_keyword_invariants",
+        seed: 0x627a_6f78_6964_6536u64,
+        trials: 3000u64,
+        shrink_replays: 128u64,
+    ) { mut t =>
+        let path: str = gen_path(mut t)
+        let key: str = t.ascii(6u64)
+        if key.contains("/") || key.len() == 0u64 { return true }
+        if match_keywords(path.clone(), Vec.new<str>()) != true { return false }
+        let with_key: Vec<str> = Vec.new()
+        with_key.push(key.clone())
+        let appended: str = path.clone()
+        appended.push("/")
+        appended.push(key.clone())
+        match_keywords(appended, with_key) == true
+    }
+}

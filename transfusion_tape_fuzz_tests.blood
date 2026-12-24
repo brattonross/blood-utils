@@ -1,0 +1,102 @@
+namespace transfusion
+
+priv fn tfuzz_text(mut t: std.Tape) -> str {
+    if t.bool() {
+        t.utf8(200u64)
+    } else {
+        t.ascii(200u64)
+    }
+}
+
+priv fn tfuzz_words(mut t: std.Tape) -> Vec<str> {
+    let n: u64 = t.uint_span(0u64, 8u64)
+    let out: Vec<str> = Vec.with_capacity(n)
+    for _ in 0u64..n {
+        out.push(t.ascii(12u64))
+    }
+    out
+}
+
+test "fuzz: generated database text either parses and round-trips or reports Malformed" (seed: u64, mut t: std.Tape) {
+    let text: str = tfuzz_text(mut t)
+    let outcome: Result<bool, Fault> = try {
+        let entries: Vec<Entry> = parse_db(text)?
+        let wire: str = serialize_db(entries.view_of())
+        let again: Vec<Entry> = parse_db(wire.clone())?
+        Result.Ok { value: again.len() == entries.len() && serialize_db(again.view_of()) == wire }
+    } catch {
+        f => Result.Err { error: f },
+    }
+    let ok: bool = match outcome {
+        Result.Ok { value } => value,
+        Result.Err { error } => match error {
+            Fault.Malformed { .. } => true,
+            Fault.Io { .. } => false,
+            Fault.Usage { .. } => false,
+            Fault.NotFound => false,
+            Fault.AlreadyOnly => false,
+            Fault.NotDir { .. } => false,
+            Fault.NotInDb { .. } => false,
+            Fault.Fzf { .. } => false,
+            Fault.Unsupported { .. } => false,
+            Fault.Cancelled => false,
+        },
+    }
+    assert ok
+}
+
+test "fuzz: generated CLI words parse to a command or a usage fault without trapping" (seed: u64, mut t: std.Tape) {
+    let args: Vec<str> = tfuzz_words(mut t)
+    let outcome: Result<bool, Fault> = try {
+        let cmd: Command = parse_args(args)?
+        let ok: bool = match cmd {
+            Command.Add { paths, .. } => paths.len() > 0u64,
+            Command.Query { .. } => true,
+            Command.Remove { .. } => true,
+            Command.Init { hook, .. } => hook == "pwd" || hook == "prompt" || hook == "none",
+            Command.Show { .. } => true,
+        }
+        Result.Ok { value: ok }
+    } catch {
+        f => Result.Err { error: f },
+    }
+    let ok: bool = match outcome {
+        Result.Ok { value } => value,
+        Result.Err { error } => match error {
+            Fault.Usage { .. } => true,
+            Fault.Unsupported { .. } => false,
+            Fault.Io { .. } => false,
+            Fault.Malformed { .. } => false,
+            Fault.NotFound => false,
+            Fault.AlreadyOnly => false,
+            Fault.NotDir { .. } => false,
+            Fault.NotInDb { .. } => false,
+            Fault.Fzf { .. } => false,
+            Fault.Cancelled => false,
+        },
+    }
+    assert ok
+}
+
+test "fuzz: arbitrary paths and keywords never trap and empty queries always match" (seed: u64, mut t: std.Tape) {
+    let path: str = tfuzz_text(mut t)
+    let kws: Vec<str> = tfuzz_words(mut t)
+    assert match_keywords(path.clone(), Vec.new<str>())
+    let _ = match_keywords(path.clone(), kws.view_of())
+    let base: str = tfuzz_text(mut t)
+    let within: bool = path_within_base(path.clone(), base.clone())
+    assert within == path_within_base(path, base)
+}
+
+test "fuzz: arbitrary score inputs keep the score finite, non-negative and rank-linear" (seed: u64, mut t: std.Tape) {
+    let rank: f64 = (t.uint_span(1u64, 999_999_999u64).to_f64()) / 100.0
+    let now: u64 = t.uint_span(0u64, 4_000_000_000u64)
+    let age: u64 = t.uint_span(0u64, 4_000_000_000u64)
+    let last: u64 = if now > age { now - age } else { 0u64 }
+    let s: f64 = score_of(rank, last, now)
+    assert s > 0.0 && !std.f64.is_nan(s) && !std.f64.is_infinite(s)
+    let doubled: f64 = score_of(rank * 2.0, last, now)
+    assert std.f64.abs(doubled - s * 2.0) <= std.f64.abs(s) * 0.000000001 + 0.000000001
+    let fld: str = score_field(s)
+    assert fld.len() == 6u64
+}

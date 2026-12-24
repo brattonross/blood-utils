@@ -1,0 +1,114 @@
+namespace transfusion
+
+priv fn bench_sample_entries() -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.with_capacity(256u64)
+    for i in 0u64..256u64 {
+        let path: str = "/home/ross/git/personal/project-"
+        std.text.push_u64(mut path, i)
+        path.push("/src/module-")
+        std.text.push_u64(mut path, i % 17u64)
+        out.push(Entry { path, rank: ((i % 100u64) + 1u64).to_f64(), last_accessed: 1_700_000_000u64 + i * 997u64 })
+    }
+    out
+}
+
+pub fn bench_score_buckets(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        let rank: f64 = ((i % 997u64) + 1u64).to_f64()
+        let age: u64 = (i * 7919u64) % 1_000_000u64
+        let now: u64 = 1_800_000_000u64
+        let s: f64 = score_of(rank, now - age, now)
+        acc = acc.wrapping_add((s * 1000.0).to_u64())
+        i = i.wrapping_add(1u64)
+    }
+    acc.black_box()
+}
+
+pub fn bench_score_field(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        let s: str = score_field(((i * 37u64) % 99_990u64).to_f64() / 10.0)
+        acc = acc.wrapping_add(s.len())
+        i = i.wrapping_add(1u64)
+    }
+    acc.black_box()
+}
+
+pub fn bench_rank_field(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        let s: str = rank_field(((i * 7919u64) % 99_999_999u64).to_f64() / 10.0)
+        acc = acc.wrapping_add(s.len())
+        i = i.wrapping_add(1u64)
+    }
+    acc.black_box()
+}
+
+pub fn bench_match_keywords(mut b: std.perf.Bencher) -> u64 {
+    let paths: Vec<str> = Vec.with_capacity(32u64)
+    paths.push("/home/ross/git/personal/transfusion/apps/transfusion/main.blood/")
+    paths.push("/home/ross/git/personal/blood/compiler/drive/test_run/bench.blood/")
+    paths.push("/mnt/nvme/git/personal/transfusion/.config/hypr/scripts/theme-engine.py/")
+    paths.push("/home/ross/.config/neovim/lua/plugins/ui.lua/")
+    paths.push("/mnt/nvme/music/Good Tiger/A Head Full of Moonlight/")
+    let kws: Vec<str> = Vec.new()
+    kws.push("tr")
+    kws.push("ma")
+    let kws2: Vec<str> = Vec.new()
+    kws2.push("hypr")
+    let kws3: Vec<str> = Vec.new()
+    kws3.push("music")
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        let p: str = paths[i % paths.len()].clone()
+        let hit: bool = match_keywords(p.clone(), kws.view_of())
+            || match_keywords(p.clone(), kws2.view_of())
+            || match_keywords(p, kws3.view_of())
+        if hit { acc = acc.wrapping_add(1u64) }
+        i = i.wrapping_add(1u64)
+    }
+    acc.black_box()
+}
+
+pub fn bench_parse_db(mut b: std.perf.Bencher) -> u64 {
+    let entries: Vec<Entry> = bench_sample_entries()
+    let text: str = serialize_db(entries.view_of())
+    let acc: u64 = 0u64
+    while b.step() {
+        let parsed: Vec<Entry> = parse_db(text) ?? Vec.new()
+        acc = acc.wrapping_add(parsed.len())
+    }
+    acc.black_box()
+}
+
+pub fn bench_serialize_db(mut b: std.perf.Bencher) -> u64 {
+    let entries: Vec<Entry> = bench_sample_entries()
+    let acc: u64 = 0u64
+    while b.step() {
+        let text: str = serialize_db(entries.view_of())
+        acc = acc.wrapping_add(text.len())
+    }
+    acc.black_box()
+}
+
+pub fn bench_resolve_lexical(mut b: std.perf.Bencher) -> u64 {
+    let paths: [str; 4] = [
+        "/home/ross/git/personal/transfusion/apps/../apps/./transfusion/main.blood",
+        "../../../mnt/nvme/git/personal/transfusion//src//lib.blood",
+        "/home/ross/.config/hypr/scripts/../scripts/theme-engine.py",
+        "/tmp/a/b/c/../../d/e/./f/",
+    ]
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while b.step() {
+        let p: str = resolve_lexical("/home/ross", paths[i % 4u64].clone())
+        acc = acc.wrapping_add(p.len())
+        i = i.wrapping_add(1u64)
+    }
+    acc.black_box()
+}

@@ -1,0 +1,107 @@
+namespace transfusion
+
+priv fn fuzz_words_of(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+priv fn lookup_f64(m: Map<str, f64>, key: str) -> f64 {
+    match m.lookup(key) {
+        Option.Some { value } => value,
+        Option.None => 0.0,
+    }
+}
+
+priv fn lookup_u64(m: Map<str, u64>, key: str) -> u64 {
+    match m.lookup(key) {
+        Option.Some { value } => value,
+        Option.None => 0u64,
+    }
+}
+
+test "seeded stateful model: random add/remove/query keeps the database and ranking exact" (seed: u64) {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("transfusion-fuzz")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
+        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Env.Test.unset("TF_MAXAGE")
+        std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
+        std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
+
+        let dirs: Vec<str> = Vec.with_capacity(6u64)
+        for i in 0u64..6u64 {
+            let p: str = "$root/work/project-$i/subdir-$i"
+            std.sys.Fs.make_dir_all(p.clone())?
+            dirs.push(p)
+        }
+
+        let ranks: Map<str, f64> = Map.new<str, f64>()
+        let stamps: Map<str, u64> = Map.new<str, u64>()
+        let rng: std.rand.Rng = std.rand.seeded(seed ^ 0x627a_6f78_6964_66u64)
+        let now: u64 = 1_700_000_000u64
+        let db_path: str = "$data/db.txt"
+
+        for _step in 0u64..48u64 {
+            now = now + 1u64 + rng.below(900u64)
+            let roll: u64 = rng.below(10u64)
+            let idx: u64 = rng.below(6u64)
+            let path: str = dirs[idx].clone()
+            if roll < 6u64 {
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                assert run_at(fuzz_words_of(["add", path.clone()]), now) == 0u8
+                ranks.insert(path.clone(), lookup_f64(ranks, path.clone()) + 1.0)
+                stamps.insert(path, now)
+            } else if roll < 8u64 {
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                let existed: bool = ranks.lookup(path.clone()) is Option.Some { .. }
+                let rc: u8 = run_at(fuzz_words_of(["remove", path.clone()]), now)
+                assert rc == (if existed { 0u8 } else { 1u8 })
+                if existed {
+                    let _ = ranks.remove(path.clone())
+                    let _ = stamps.remove(path)
+                }
+            } else {
+                std.sys.Stdio.Capture.clear_stdout()
+                std.sys.Stdio.Capture.clear_stderr()
+                assert run_at(fuzz_words_of(["query", "--all", "--list", "--score"]), now) == 0u8
+                let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+                let lines: Vec<str> = std.text.split(out, "\n")
+                let emitted: u64 = 0u64
+                let prev_score: f64 = 1.0e300
+                for line in lines {
+                    if line.len() == 0u64 { continue }
+                    assert line.len() >= 8u64 && line.byte(6u64) == 32u8
+                    let score_text: str = line[0u64..6u64].trim()
+                    let path_text: str = line[7u64..line.len()].clone()
+                    let score: f64 = try { std.num.parse_f64(score_text.clone())? } catch { std.Malformed { .. } => -1.0 }
+                    assert score >= 0.0 && score <= prev_score
+                    prev_score = score
+                    assert ranks.lookup(path_text.clone()) is Option.Some { .. }
+                    let expected_score: f64 = score_of(lookup_f64(ranks, path_text.clone()), lookup_u64(stamps, path_text), now)
+                    assert score_field(expected_score) == line[0u64..6u64].clone()
+                    emitted = emitted + 1u64
+                }
+                assert emitted == ranks.len()
+            }
+
+            let text: str = std.sys.Fs.read_text(db_path) ?? ""
+            let entries: Vec<Entry> = parse_db(text) ?? Vec.new()
+            assert entries.len() == ranks.len()
+            for i in 0u64..entries.len() {
+                let p: str = entries[i].path.clone()
+                assert ranks.lookup(p.clone()) is Option.Some { .. }
+                assert stamps.lookup(p.clone()) is Option.Some { .. }
+                assert entries[i].last_accessed == lookup_u64(stamps, p.clone())
+                assert rank_field(entries[i].rank) == rank_field(lookup_f64(ranks, p))
+            }
+        }
+    }
+}

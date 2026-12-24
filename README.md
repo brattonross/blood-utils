@@ -63,13 +63,13 @@ BASELINE_BIN=/path/to/reference BASELINE_DATA_ENV=REFERENCE_DATA_DIR RUNS=12 sh 
 
 ### Benchmark results
 
-Measured 2026-12-24 on an AMD Ryzen 7 3700X (Linux 7.3.10, Blood 0.0.20): 10 paired ABBA runs after 2 warmups, 20k-entry database unless noted. Every run passed stdout-hash and exit-code parity.
+Measured 2026-12-24 on an AMD Ryzen 7 3700X (Linux 7.3.10, Blood 0.0.22): 10 paired ABBA runs after 2 warmups, 20k-entry database unless noted. Every run passed stdout-hash and exit-code parity.
 
 | Workload | Baseline | `tf` | Speedup |
 |---|---:|---:|---:|
-| `query --all --list` | 19.48 ms | **7.24 ms** | **2.72x** (2.61–2.78) |
-| `query --all --list --score` | 24.76 ms | **8.46 ms** | **2.94x** (2.85–2.97) |
-| `query --all keyword` | 11.02 ms | **6.92 ms** | **1.62x** (1.44–1.65) |
-| `query --all` missing | 12.55 ms | **6.48 ms** | **1.92x** (1.88–1.94) |
-| existing directories (200 entries) | 1.377 ms | **1.294 ms** | **1.08x** (1.03–1.12) |
-| `add` (20k-entry database) | 1.229 ms | **0.978 ms** | **1.25x** (1.20–1.30) |
+| `query --all --list` | 19.50 ms | **7.15 ms** | **2.73x** (2.49–2.79) |
+| `query --all --list --score` | 25.50 ms | **8.33 ms** | **3.08x** (3.00–3.17) |
+| `query --all keyword` | 10.98 ms | **6.65 ms** | **1.66x** (1.57–1.71) |
+| `query --all` missing | 12.48 ms | **6.52 ms** | **1.89x** (1.82–1.98) |
+| existing directories (200 entries) | 1.385 ms | **1.322 ms** | **1.05x** (1.01–1.11), inconclusive |
+| `add` (20k-entry database) | 1.346 ms | **1.014 ms** | **1.29x** (1.20–1.37) |

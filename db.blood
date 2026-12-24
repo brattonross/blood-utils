@@ -1,0 +1,216 @@
+namespace transfusion
+
+priv fn parse_u64_digits(bytes: [u8], start: u64, end: u64) -> Option<u64> {
+    if start >= end { return Option.None }
+    let v: u64 = 0u64
+    let i: u64 = start
+    while i < end {
+        let b: u8 = bytes[i]
+        if b < 48u8 || b > 57u8 { return Option.None }
+        let d: u64 = (b - 48u8).to_u64()
+        if v > (std.u64.MAX - d) / 10u64 { return Option.None }
+        v = v * 10u64 + d
+        i = i + 1u64
+    }
+    Option.Some { value: v }
+}
+
+priv fn parse_rank_fast(bytes: [u8], start: u64, end: u64) -> Option<f64> {
+    if start >= end { return Option.None }
+    let i: u64 = start
+    let whole: u64 = 0u64
+    let whole_digits: u64 = 0u64
+    while i < end && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+        if whole_digits >= 12u64 { return Option.None }
+        whole = whole * 10u64 + (bytes[i] - 48u8).to_u64()
+        whole_digits = whole_digits + 1u64
+        i = i + 1u64
+    }
+    let frac: u64 = 0u64
+    let frac_digits: u64 = 0u64
+    if i < end && bytes[i] == 46u8 {
+        i = i + 1u64
+        while i < end && bytes[i] >= 48u8 && bytes[i] <= 57u8 {
+            if frac_digits >= 9u64 { return Option.None }
+            frac = frac * 10u64 + (bytes[i] - 48u8).to_u64()
+            frac_digits = frac_digits + 1u64
+            i = i + 1u64
+        }
+    }
+    if i != end { return Option.None }
+    if whole_digits == 0u64 && frac_digits == 0u64 { return Option.None }
+    let scale: f64 = 1.0
+    let k: u64 = 0u64
+    while k < frac_digits {
+        scale = scale * 10.0
+        k = k + 1u64
+    }
+    Option.Some { value: whole.to_f64() + frac.to_f64() / scale }
+}
+
+priv fn parse_rank_range(bytes: [u8], text: str, start: u64, end: u64) -> Option<f64> {
+    match parse_rank_fast(bytes, start, end) {
+        Option.Some { value } => Option.Some { value },
+        Option.None => {
+            let token: str = text[start..end].clone()
+            try {
+                Option.Some { value: std.num.parse_f64(token)? }
+            } catch {
+                std.Malformed { .. } => Option.None,
+            }
+        },
+    }
+}
+
+priv fn parse_line_range(bytes: [u8], text: str, line_start: u64, line_end_in: u64) -> Option<Entry> fails { Fault } {
+    let line_end: u64 = line_end_in
+    if line_end > line_start && bytes[line_end - 1u64] == 13u8 { line_end = line_end - 1u64 }
+    let start: u64 = line_start
+    while start < line_end && is_ws(bytes[start]) { start = start + 1u64 }
+    if start >= line_end { return Option.None }
+    let ts_start: u64 = start
+    while start < line_end && !is_ws(bytes[start]) { start = start + 1u64 }
+    let ts_end: u64 = start
+    let parsed_ts: Option<u64> = parse_u64_digits(bytes, ts_start, ts_end)
+    let last_accessed: u64 = match parsed_ts {
+        Option.Some { value } => value,
+        Option.None => fail Fault.Malformed { msg: "could not parse timestamp" },
+    }
+    while start < line_end && is_ws(bytes[start]) { start = start + 1u64 }
+    let rank_start: u64 = start
+    while start < line_end && !is_ws(bytes[start]) { start = start + 1u64 }
+    let rank_end: u64 = start
+    if rank_end == rank_start { fail Fault.Malformed { msg: "could not parse rank" } }
+    let parsed_rank: Option<f64> = parse_rank_range(bytes, text, rank_start, rank_end)
+    let rank_raw: f64 = match parsed_rank {
+        Option.Some { value } => value,
+        Option.None => fail Fault.Malformed { msg: "could not parse rank" },
+    }
+    if std.f64.is_nan(rank_raw) { fail Fault.Malformed { msg: "could not parse rank" } }
+    while start < line_end && is_ws(bytes[start]) { start = start + 1u64 }
+    if start >= line_end { fail Fault.Malformed { msg: "expected: <timestamp> <rank> <path>" } }
+    let path: str = text[start..line_end].clone()
+    Option.Some { value: Entry { path, rank: std.f64.clamp(rank_raw, MIN_RANK, MAX_RANK), last_accessed } }
+}
+
+priv fn parse_db_line(line: str) -> Option<Entry> fails { Fault } {
+    let bytes: [u8] = line
+    parse_line_range(bytes, line, 0u64, bytes.len())?
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 || b == 11u8 || b == 12u8
+}
+
+priv fn parse_db(text: str) -> Vec<Entry> fails { Fault } {
+    let out: Vec<Entry> = Vec.new()
+    let bytes: [u8] = text
+    let n: u64 = bytes.len()
+    let pos: u64 = 0u64
+    let line_no: u64 = 0u64
+    while pos <= n {
+        line_no = line_no + 1u64
+        let line_end: u64 = pos
+        while line_end < n && bytes[line_end] != 10u8 { line_end = line_end + 1u64 }
+        let parsed: Option<Entry> = try {
+            parse_line_range(bytes, text, pos, line_end)?
+        } catch {
+            Fault.Malformed { msg } => fail Fault.Malformed { msg: "line $line_no: $msg" },
+            other => fail other,
+        }
+        match parsed {
+            Option.Some { value } => out.push(value),
+            Option.None => (),
+        }
+        if line_end == n { break }
+        pos = line_end + 1u64
+    }
+    out
+}
+
+priv fn serialize_db(entries: [Entry]) -> str {
+    let out: str = ""
+    for e in entries {
+        out.push_u64_pad_start(e.last_accessed, COL_WIDTH, std.text.Char('0'))
+        out.push("\t")
+        out.push(rank_field(e.rank))
+        out.push("\t")
+        out.push(e.path)
+        out.push("\n")
+    }
+    out
+}
+
+priv fn load_db(path: str) -> Vec<Entry> needs { std.sys.Fs } fails { Fault } {
+    let raw: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, path: p } => {
+            if kind is std.sys.IoKind.NotFound {
+                return Vec.new()
+            }
+            fail Fault.Io { kind, path: p.clone() }
+        },
+        std.Malformed { .. } => fail Fault.Malformed { msg: "invalid UTF-8 in database" },
+    }
+    let bytes: [u8] = raw
+    let text: str = if bytes.len() >= 3u64 && bytes[0u64] == 0xefu8 && bytes[1u64] == 0xbbu8 && bytes[2u64] == 0xbfu8 {
+        raw[3u64..raw.len()].clone()
+    } else {
+        raw
+    }
+    parse_db(text)?
+}
+
+priv fn save_db(dir: str, path: str, entries: Vec<Entry>) needs { std.sys.Fs } fails { Fault } {
+    let text: str = serialize_db(entries.view_of())
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+    } catch {
+        std.sys.IoError { kind, path: p } => fail Fault.Io { kind, path: p.clone() },
+    }
+}
+
+priv fn remove_entry(mut entries: Vec<Entry>, path: str) -> bool {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].path == path {
+            let _ = entries.try_remove(i)
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn find_entry(entries: [Entry], path: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].path == path { return Option.Some { value: i } }
+        i = i + 1u64
+    }
+    Option.None
+}
+
+priv fn age_entries(move entries: Vec<Entry>, max_age: f64) -> Vec<Entry> {
+    let total: f64 = 0.0
+    let i: u64 = 0u64
+    while i < entries.len() {
+        total = total + entries[i].rank
+        i = i + 1u64
+    }
+    if total <= max_age { return entries }
+    let factor: f64 = 0.9 * max_age / total
+    let kept: Vec<Entry> = Vec.with_capacity(entries.len())
+    let j: u64 = 0u64
+    while j < entries.len() {
+        let r: f64 = entries[j].rank * factor
+        if r >= 1.0 {
+            kept.push(Entry { path: entries[j].path.clone(), rank: r, last_accessed: entries[j].last_accessed })
+        }
+        j = j + 1u64
+    }
+    kept
+}

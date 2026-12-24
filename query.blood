@@ -1,0 +1,297 @@
+namespace transfusion
+
+priv fn score_of(rank: f64, last_accessed: u64, now: u64) -> f64 {
+    let duration: u64 = if now > last_accessed { now - last_accessed } else { 0u64 }
+    if duration < HOUR {
+        rank * 4.0
+    } else if duration < DAY {
+        rank * 2.0
+    } else if duration < WEEK {
+        rank * 0.5
+    } else {
+        rank * 0.25
+    }
+}
+
+priv fn score_field(score: f64) -> str {
+    let clamped: f64 = std.f64.clamp(score, 0.0, SCORE_MAX)
+    let digits: str = ""
+    digits.push_f64_ties_even(clamped, 1u8)
+    let out: str = ""
+    if digits.len() < 6u64 {
+        let pad: u64 = 6u64 - digits.len()
+        for _i in 0..pad { out.push(" ") }
+    }
+    out.push(digits)
+    out
+}
+
+priv fn rank_field(rank: f64) -> str {
+    let clamped: f64 = std.f64.clamp(rank, MIN_RANK, MAX_RANK)
+    let digits: str = ""
+    digits.push_f64_ties_even(clamped, 2u8)
+    let out: str = ""
+    if digits.len() < COL_WIDTH {
+        let pad: u64 = COL_WIDTH - digits.len()
+        for _i in 0..pad { out.push("0") }
+    }
+    out.push(digits)
+    out
+}
+
+priv fn resolve_lexical(cwd: str, path: str) -> str {
+    let joined: str = if std.path.is_abs(path) { path.clone() } else { std.path.join(cwd, path) }
+    std.path.normalize(joined)
+}
+
+priv fn current_cwd() -> str needs { std.os.Libc } fails { Fault } {
+    try {
+        provide { std.sys.FsSys } { std.sys.cwd()? }
+    } catch {
+        std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+    }
+}
+
+priv fn path_is_dir(path: str, resolve_symlinks: bool) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try {
+        if resolve_symlinks {
+            std.sys.Fs.stat(path)?
+        } else {
+            std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        }
+    } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    st.kind is std.sys.FileKind.Dir
+}
+
+priv fn normalized_base_dir(base: str) -> str {
+    std.path.normalize(base)
+}
+
+priv fn path_within_base(path: str, base: str) -> bool {
+    let b: str = normalized_base_dir(base)
+    if b == "/" {
+        return path.starts_with("/")
+    }
+    if path == b { return true }
+    if path.len() > b.len() && path.starts_with(b) && path.byte(b.len()) == 47u8 {
+        return true
+    }
+    false
+}
+
+priv fn find_last(s: str, needle: str) -> Option<u64> {
+    if needle.len() == 0u64 {
+        return Option.Some { value: s.len() }
+    }
+    try {
+        Option.Some { value: std.text.rfind(s, needle)? }
+    } catch {
+        std.NotFound { .. } => Option.None,
+    }
+}
+
+priv fn match_keywords_ascii(path: str, lower_kw: [str]) -> bool {
+    if lower_kw.len() == 0u64 { return true }
+    let last_idx: u64 = lower_kw.len() - 1u64
+    let last: str = lower_kw[last_idx].clone()
+    let found: Option<u64> = rfind_ascii_ci(path, last, path.len())
+    let idx: u64 = match found {
+        Option.Some { value } => value,
+        Option.None => return false,
+    }
+    let tail_start: u64 = idx + last.len()
+    let i: u64 = tail_start
+    while i < path.len() {
+        if path.byte(i) == 47u8 { return false }
+        i = i + 1u64
+    }
+    let mut_end: u64 = idx
+    let j: u64 = last_idx
+    while j > 0u64 {
+        j = j - 1u64
+        let k: str = lower_kw[j].clone()
+        let found2: Option<u64> = rfind_ascii_ci(path, k, mut_end)
+        let pidx: u64 = match found2 {
+            Option.Some { value } => value,
+            Option.None => return false,
+        }
+        mut_end = pidx
+    }
+    true
+}
+
+priv fn rfind_ascii_ci(hay: str, needle: str, end: u64) -> Option<u64> {
+    let m: u64 = needle.len()
+    if m == 0u64 { return Option.Some { value: end } }
+    if m > end { return Option.None }
+    let i: u64 = end - m + 1u64
+    while i > 0u64 {
+        let pos: u64 = i - 1u64
+        let j: u64 = 0u64
+        while j < m && std.text.ascii_lower(hay.byte(pos + j)) == std.text.ascii_lower(needle.byte(j)) {
+            j = j + 1u64
+        }
+        if j == m { return Option.Some { value: pos } }
+        i = pos
+    }
+    Option.None
+}
+
+priv fn all_ascii(words: [str]) -> bool {
+    for w in words {
+        if !std.text.is_ascii(w) { return false }
+    }
+    true
+}
+
+priv fn lower_keywords(keywords: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(keywords.len())
+    for k in keywords { out.push(std.text.lower(k)) }
+    out
+}
+
+priv fn match_keywords_prepared(path: str, lower_kw: [str], keywords_ascii: bool) -> bool {
+    if lower_kw.len() == 0u64 { return true }
+    if keywords_ascii && std.text.is_ascii(path) {
+        return match_keywords_ascii(path, lower_kw)
+    }
+    match_keywords_unicode(path, lower_kw)
+}
+
+priv fn match_keywords_unicode(path: str, lower_kw: [str]) -> bool {
+    if lower_kw.len() == 0u64 { return true }
+    let lower_path: str = std.text.lower(path)
+    let last_idx: u64 = lower_kw.len() - 1u64
+    let last: str = lower_kw[last_idx].clone()
+    let found: Option<u64> = find_last(lower_path, last)
+    let idx: u64 = match found {
+        Option.Some { value } => value,
+        Option.None => return false,
+    }
+    let tail_start: u64 = idx + last.len()
+    let tail: str = lower_path[tail_start..lower_path.len()].clone()
+    if tail.contains("/") { return false }
+    let mut_prefix: str = lower_path[0u64..idx].clone()
+    let j: u64 = last_idx
+    while j > 0u64 {
+        j = j - 1u64
+        let k: str = lower_kw[j].clone()
+        let found2: Option<u64> = find_last(mut_prefix, k)
+        let pidx: u64 = match found2 {
+            Option.Some { value } => value,
+            Option.None => return false,
+        }
+        mut_prefix = mut_prefix[0u64..pidx].clone()
+    }
+    true
+}
+
+priv fn match_keywords(path: str, keywords: [str]) -> bool {
+    if keywords.len() == 0u64 { return true }
+    let lower: Vec<str> = lower_keywords(keywords)
+    match_keywords_prepared(path, lower.view_of(), all_ascii(keywords))
+}
+
+priv fn compute_sorted(entries: [Entry], now: u64) -> Vec<Scored> {
+    let scores: Vec<Scored> = Vec.with_capacity(entries.len())
+    let i: u64 = 0u64
+    while i < entries.len() {
+        scores.push(Scored { score: score_of(entries[i].rank, entries[i].last_accessed, now), idx: i })
+        i = i + 1u64
+    }
+    scores.sort_by(|a: Scored, b: Scored| -> std.Ordering {
+        if a.score < b.score {
+            std.Ordering.Less
+        } else if a.score > b.score {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    })
+    scores
+}
+
+priv fn collect_matches(entries: Vec<Entry>, keywords: [str], all: bool, base_dir: Option<str>, now: u64, resolve_symlinks: bool, patterns: [str]) -> Vec<MatchEntry> needs { std.sys.Fs } {
+    let out: Vec<MatchEntry> = Vec.new()
+    let scores: Vec<Scored> = compute_sorted(entries.view_of(), now)
+    let lower_kw: Vec<str> = lower_keywords(keywords)
+    let kw_ascii: bool = all_ascii(keywords)
+    let base: str = ""
+    let has_base: bool = false
+    match base_dir {
+        Option.Some { value } => {
+            base = value
+            has_base = true
+        },
+        Option.None => (),
+    }
+    let k: u64 = scores.len()
+    let pos: u64 = 0u64
+    while pos < k {
+        let sc: Scored = scores[k - 1u64 - pos]
+        pos = pos + 1u64
+        let p: view str = entries[sc.idx].path
+        if is_excluded(p, patterns) { continue }
+        if !match_keywords_prepared(p, lower_kw.view_of(), kw_ascii) { continue }
+        if has_base && !path_within_base(p, base) { continue }
+        let exists_ok: bool = if all { true } else { path_is_dir(p, resolve_symlinks) }
+        if !exists_ok { continue }
+        out.push(MatchEntry { path: entries[sc.idx].path.clone(), score: sc.score })
+    }
+    out
+}
+
+priv fn pick_best(entries: [Entry], keywords: [str], all: bool, base_dir: Option<str>, now: u64, resolve_symlinks: bool, patterns: [str], exclude: Option<str>) -> MatchEntry needs { std.sys.Fs } fails { Fault } {
+    let lower_kw: Vec<str> = lower_keywords(keywords)
+    let kw_ascii: bool = all_ascii(keywords)
+    let base: str = ""
+    let has_base: bool = false
+    match base_dir {
+        Option.Some { value } => {
+            base = value
+            has_base = true
+        },
+        Option.None => (),
+    }
+    let found: Option<MatchEntry> = Option.None
+    let best_score: f64 = -1.0
+    let saw_candidate: bool = false
+    let n: u64 = entries.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        let idx: u64 = n - 1u64 - pos
+        pos = pos + 1u64
+        let p: view str = entries[idx].path
+        if is_excluded(p, patterns) { continue }
+        if !match_keywords_prepared(p, lower_kw.view_of(), kw_ascii) { continue }
+        if has_base && !path_within_base(p, base) { continue }
+        if !all && !path_is_dir(p, resolve_symlinks) { continue }
+        let sc: f64 = score_of(entries[idx].rank, entries[idx].last_accessed, now)
+        if excludes_path(p, exclude) {
+            saw_candidate = true
+            continue
+        }
+        saw_candidate = true
+        if found is Option.None || sc > best_score {
+            found = Option.Some { value: MatchEntry { path: entries[idx].path.clone(), score: sc } }
+            best_score = sc
+        }
+    }
+    match found {
+        Option.Some { value } => value,
+        Option.None => if saw_candidate {
+            fail Fault.AlreadyOnly
+        } else {
+            fail Fault.NotFound
+        },
+    }
+}
+
+priv fn excludes_path(path: str, exclude: Option<str>) -> bool {
+    match exclude {
+        Option.Some { value } => path == value,
+        Option.None => false,
+    }
+}

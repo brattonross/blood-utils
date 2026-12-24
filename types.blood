@@ -1,0 +1,58 @@
+namespace transfusion
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "tf ${VERSION_TRIPLE}"
+
+const HOUR: u64 = 3600u64
+const DAY: u64 = 86400u64
+const WEEK: u64 = 604800u64
+const MIN_RANK: f64 = 0.01
+const MAX_RANK: f64 = 9_999_999.99
+const DEFAULT_MAXAGE: f64 = 10_000.0
+const SCORE_MAX: f64 = 9999.0
+const COL_WIDTH: u64 = 10u64
+pub struct Entry {
+    path: str,
+    rank: f64,
+    last_accessed: u64,
+}
+
+@derive(Copy)
+pub struct Scored {
+    score: f64,
+    idx: u64,
+}
+
+pub struct MatchEntry {
+    path: str,
+    score: f64,
+}
+
+pub enum Command {
+    Show { text: str },
+    Add { paths: Vec<str>, score: Option<f64> },
+    Query {
+        keywords: Vec<str>,
+        all: bool,
+        interactive: bool,
+        list: bool,
+        score: bool,
+        exclude: Option<str>,
+        base_dir: Option<str>,
+    },
+    Remove { paths: Vec<str> },
+    Init { shell: str, hook: str },
+}
+
+pub enum Fault {
+    Usage { msg: str },
+    Io { path: str, kind: std.sys.IoKind },
+    Malformed { msg: str },
+    NotFound,
+    AlreadyOnly,
+    NotDir { path: str },
+    NotInDb { path: str },
+    Fzf { msg: str },
+    Unsupported { msg: str },
+    Cancelled,
+}

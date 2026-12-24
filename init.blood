@@ -1,0 +1,205 @@
+namespace transfusion
+
+priv fn render_fish(hook: str) -> str {
+    let script: str = r#"function __transfusion_pwd
+    builtin pwd -L
+end
+
+if ! builtin functions --query __transfusion_cd_internal
+    if status list-files functions/cd.fish &>/dev/null
+        status get-file functions/cd.fish | string replace --regex -- '^function cd\s' 'function __transfusion_cd_internal ' | source
+    else
+        string replace --regex -- '^function cd\s' 'function __transfusion_cd_internal ' <$__fish_data_dir/functions/cd.fish | source
+    end
+end
+
+function __transfusion_cd
+    if set -q __transfusion_loop
+        builtin echo "tf: recursive cd detected"
+        return 1
+    end
+    __transfusion_loop=1 __transfusion_cd_internal $argv
+end
+
+"#
+    if hook == "pwd" {
+        script.push(r#"function __transfusion_hook --on-variable PWD
+    test -z "$fish_private_mode"
+    and command tf add -- (__transfusion_pwd)
+end
+
+"#)
+    } else if hook == "prompt" {
+        script.push(r#"function __transfusion_hook --on-event fish_prompt
+    test -z "$fish_private_mode"
+    and command tf add -- (__transfusion_pwd)
+end
+
+"#)
+    }
+    script.push(r#"function __transfusion_z
+    set -l argc (builtin count $argv)
+    if test $argc -eq 0
+        __transfusion_cd $HOME
+    else if test "$argv" = -
+        __transfusion_cd -
+    else if test $argc -eq 1 -a -d $argv[1]
+        __transfusion_cd $argv[1]
+    else if test $argc -eq 2 -a $argv[1] = --
+        __transfusion_cd -- $argv[2]
+    else
+        set -l result (command tf query --exclude (__transfusion_pwd) -- $argv)
+        and __transfusion_cd $result
+    end
+end
+
+function __transfusion_z_complete
+    set -l tokens (builtin commandline --current-process --tokenize)
+    set -l curr_tokens (builtin commandline --cut-at-cursor --current-process --tokenize)
+
+    if test (builtin count $tokens) -ge 2 -a "$tokens[1]" = tf
+        switch $tokens[2]
+            case add query remove init -h --help -V --version
+                return
+        end
+    end
+    if test (builtin count $tokens) -le 2 -a (builtin count $curr_tokens) -eq 1
+        complete --do-complete "'' "(builtin commandline --cut-at-cursor --current-token) | string match --regex -- '.*/$'
+    else if test (builtin count $tokens) -eq (builtin count $curr_tokens)
+        set -l query $tokens[2..-1]
+        set -l result (command tf query --exclude (__transfusion_pwd) --interactive -- $query 2>/dev/null)
+        if test $status -eq 0
+            builtin commandline --replace -- "$tokens[1] "(string escape -- $result)
+            builtin commandline --function repaint execute
+        else
+            builtin commandline --function repaint
+        end
+    end
+end
+function tf
+    if test (builtin count $argv) -ge 1
+        switch $argv[1]
+            case add query remove init -h --help -V --version
+                command tf $argv
+                return $status
+        end
+    end
+    __transfusion_z $argv
+end
+complete --command tf --no-files --arguments '(__transfusion_z_complete)'
+
+"#)
+    script
+}
+
+priv fn render_bash(hook: str) -> str {
+    let script: str = r#"__transfusion_pwd() {
+    builtin pwd -L
+}
+
+__transfusion_cd() {
+    builtin cd "$@" || return
+}
+
+"#
+    if hook == "pwd" || hook == "prompt" {
+        script.push(r#"__transfusion_hook() {
+    command tf add -- "$(__transfusion_pwd)"
+}
+
+if [[ ";${PROMPT_COMMAND:-};" != *";__transfusion_hook;"* ]]; then
+    PROMPT_COMMAND="__transfusion_hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+fi
+
+"#)
+    }
+    script.push(r#"__transfusion_z() {
+    if [ "$#" -eq 0 ]; then
+        __transfusion_cd ~
+    elif [ "$#" -eq 1 ] && [ "$1" = "-" ]; then
+        __transfusion_cd -
+    elif [ "$#" -eq 1 ] && [ -d "$1" ]; then
+        __transfusion_cd "$1"
+    elif [ "$#" -eq 2 ] && [ "$1" = "--" ]; then
+        __transfusion_cd "$2"
+    else
+        local result
+        result="$(command tf query --exclude "$(__transfusion_pwd)" -- "$@")" && __transfusion_cd "$result"
+    fi
+}
+
+tf() {
+    case "$1" in
+        add|query|remove|init|-h|--help|-V|--version)
+            command tf "$@"
+            ;;
+        *)
+            __transfusion_z "$@"
+            ;;
+    esac
+}
+
+"#)
+    script
+}
+
+priv fn render_zsh(hook: str) -> str {
+    let script: str = r#"__transfusion_pwd() {
+    builtin pwd -L
+}
+
+__transfusion_cd() {
+    builtin cd "$@" || return
+}
+
+"#
+    if hook == "pwd" || hook == "prompt" {
+        script.push(r#"__transfusion_hook() {
+    command tf add -- "$(__transfusion_pwd)"
+}
+
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd __transfusion_hook
+
+"#)
+    }
+    script.push(r#"__transfusion_z() {
+    if [ "$#" -eq 0 ]; then
+        __transfusion_cd ~
+    elif [ "$#" -eq 1 ] && [ "$1" = "-" ]; then
+        __transfusion_cd -
+    elif [ "$#" -eq 1 ] && [ -d "$1" ]; then
+        __transfusion_cd "$1"
+    elif [ "$#" -eq 2 ] && [ "$1" = "--" ]; then
+        __transfusion_cd "$2"
+    else
+        local result
+        result="$(command tf query --exclude "$(__transfusion_pwd)" -- "$@")" && __transfusion_cd "$result"
+    fi
+}
+
+tf() {
+    case "$1" in
+        add|query|remove|init|-h|--help|-V|--version)
+            command tf "$@"
+            ;;
+        *)
+            __transfusion_z "$@"
+            ;;
+    esac
+}
+
+"#)
+    script
+}
+
+priv fn render_init(shell: str, hook: str) -> str fails { Fault } {
+    if shell == "fish" {
+        return render_fish(hook)
+    } else if shell == "bash" {
+        return render_bash(hook)
+    } else if shell == "zsh" {
+        return render_zsh(hook)
+    }
+    fail Fault.Unsupported { msg: "init: unsupported shell '$shell'" }
+}

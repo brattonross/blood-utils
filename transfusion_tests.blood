@@ -36,9 +36,9 @@ test "score_field and rank_field match the fixed-width database format" {
 }
 
 test "parse_db_line reads timestamp, rank and paths with spaces, CRLF and blank lines" {
-    let e1: Option<Entry> = parse_db_line("1798033724\t0000129.00\t/home/ross/My Projects")?
+    let e1: Option<Entry> = parse_db_line("1798033724\t0000129.00\t/home/demo/My Projects")?
     assert e1 is Option.Some { value: entry } && entry.last_accessed == 1798033724u64 && entry.rank == 129.0
-    assert (e1 ?? Entry { path: "", rank: 0.0, last_accessed: 0u64 }).path == "/home/ross/My Projects"
+    assert (e1 ?? Entry { path: "", rank: 0.0, last_accessed: 0u64 }).path == "/home/demo/My Projects"
     let e2: Option<Entry> = parse_db_line(" 1798033724 0000001.00 /tmp/a\r")?
     assert (e2 ?? Entry { path: "", rank: 0.0, last_accessed: 0u64 }).path == "/tmp/a"
     assert parse_db_line("   ")? is Option.None

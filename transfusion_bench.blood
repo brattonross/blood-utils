@@ -3,7 +3,7 @@ namespace transfusion
 priv fn bench_sample_entries() -> Vec<Entry> {
     let out: Vec<Entry> = Vec.with_capacity(256u64)
     for i in 0u64..256u64 {
-        let path: str = "/home/ross/git/personal/project-"
+        let path: str = "/srv/projects/project-"
         std.text.push_u64(mut path, i)
         path.push("/src/module-")
         std.text.push_u64(mut path, i % 17u64)
@@ -50,11 +50,11 @@ pub fn bench_rank_field(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_match_keywords(mut b: std.perf.Bencher) -> u64 {
     let paths: Vec<str> = Vec.with_capacity(32u64)
-    paths.push("/home/ross/git/personal/transfusion/apps/transfusion/main.blood/")
-    paths.push("/home/ross/git/personal/blood/compiler/drive/test_run/bench.blood/")
-    paths.push("/mnt/nvme/git/personal/transfusion/.config/hypr/scripts/theme-engine.py/")
-    paths.push("/home/ross/.config/neovim/lua/plugins/ui.lua/")
-    paths.push("/mnt/nvme/music/Good Tiger/A Head Full of Moonlight/")
+    paths.push("/srv/projects/transfusion/main.blood/")
+    paths.push("/srv/projects/verifier/bench/run.blood/")
+    paths.push("/home/demo/.config/scripts/theme-engine.py/")
+    paths.push("/home/demo/.config/neovim/lua/plugins/ui.lua/")
+    paths.push("/media/music/Good Tiger/A Head Full of Moonlight/")
     let kws: Vec<str> = Vec.new()
     kws.push("tr")
     kws.push("ma")
@@ -98,15 +98,15 @@ pub fn bench_serialize_db(mut b: std.perf.Bencher) -> u64 {
 
 pub fn bench_resolve_lexical(mut b: std.perf.Bencher) -> u64 {
     let paths: [str; 4] = [
-        "/home/ross/git/personal/transfusion/apps/../apps/./transfusion/main.blood",
-        "../../../mnt/nvme/git/personal/transfusion//src//lib.blood",
-        "/home/ross/.config/hypr/scripts/../scripts/theme-engine.py",
+        "/srv/projects/transfusion/./src/../main.blood",
+        "../../srv/projects/transfusion//src//lib.blood",
+        "/home/demo/.config/scripts/../scripts/theme-engine.py",
         "/tmp/a/b/c/../../d/e/./f/",
     ]
     let acc: u64 = 0u64
     let i: u64 = 0u64
     while b.step() {
-        let p: str = resolve_lexical("/home/ross", paths[i % 4u64].clone())
+        let p: str = resolve_lexical("/home/demo", paths[i % 4u64].clone())
         acc = acc.wrapping_add(p.len())
         i = i.wrapping_add(1u64)
     }

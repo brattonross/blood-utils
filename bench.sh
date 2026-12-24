@@ -2,7 +2,6 @@
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BLOOD=${BLOOD:-blood}
-BLOOD_REPO=${BLOOD_REPO:-$SCRIPT_DIR/../blood}
 OUT=${OUT:-${TMPDIR:-/tmp}/transfusion-bench.$$}
 ENTRIES=${ENTRIES:-20000}
 RUNS=${RUNS:-12}
@@ -16,13 +15,9 @@ if [ -z "${TF_BIN:-}" ]; then
     (cd "$SCRIPT_DIR" && "$BLOOD" build transfusion.main -o "$OUT/tf")
     TF_BIN="$OUT/tf"
 fi
-if [ -z "${BBENCH:-}" ]; then
-    if [ ! -d "$BLOOD_REPO/apps/bbench" ]; then
-        echo "transfusion bench: set BBENCH to a built bbench binary or BLOOD_REPO to a Blood checkout" >&2
-        exit 2
-    fi
-    (cd "$BLOOD_REPO" && "$BLOOD" build bbench.main -o "$OUT/bbench")
-    BBENCH="$OUT/bbench"
+if [ -z "${BBENCH:-}" ] || [ ! -x "$BBENCH" ]; then
+    echo "transfusion bench: set BBENCH to a built bbench binary" >&2
+    exit 2
 fi
 BASELINE_BIN=${BASELINE_BIN:-}
 BASELINE_DATA_ENV=${BASELINE_DATA_ENV:-}

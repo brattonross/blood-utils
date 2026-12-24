@@ -1,5 +1,7 @@
 # transfusion (`tf`)
 
+> **Status: work in progress.** The CLI, storage format, and behavior may change without notice.
+
 Pure-Blood directory jumper: records visited directories and jumps to the best match for arbitrary query text.
 
 This project is heavily inspired by and based on [zoxide](https://github.com/ajeetdsouza/zoxide). It is not meant as a total zoxide replacement. It is just meant to work nicely for my own uses.
@@ -57,4 +59,4 @@ blood bench --samples 5
 BASELINE_BIN=/path/to/reference BASELINE_DATA_ENV=REFERENCE_DATA_DIR RUNS=12 sh bench.sh
 ```
 
-`bench.sh` builds a synthetic 20k-entry database and compares `tf` against the reference binary through `apps/bbench`, checking stdout hash and exit-code parity.
+`bench.sh` builds a synthetic 20k-entry database and compares `tf` against the reference binary through `bbench` (set `BBENCH`), checking stdout hash and exit-code parity.

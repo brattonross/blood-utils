@@ -1,9 +1,9 @@
 # bdirenv
 
-Minimal personal direnv-style environment switcher, fish-first, written in pure Blood.
+Minimal personal direnv-style environment switcher for fish, bash and zsh, written in pure Blood.
 
 It finds the nearest `.envrc` by walking up from the current directory, loads it with
-`/bin/sh` when its content hash is allowed, and emits `set`/`set -e` commands that fish
+`/bin/sh` when its content hash is allowed, and emits shell commands that the shell
 evaluates. Leaving the directory restores the previous values or unsets what was added.
 
 ## Build and test
@@ -31,6 +31,32 @@ end
 It runs `bdirenv hook exec --session $fish_pid | source`, so each fish shell tracks its
 own loaded environment. Re-sourcing is safe.
 
+## Bash setup
+
+Add to `~/.bashrc`:
+
+```bash
+if command -v bdirenv >/dev/null 2>&1; then
+    eval "$(bdirenv hook bash)"
+fi
+```
+
+`hook bash` registers `__bdirenv_hook` in `PROMPT_COMMAND` and runs
+`bdirenv hook exec --shell bash --session $$`. Re-sourcing is safe.
+
+## Zsh setup
+
+Add to `~/.zshrc`:
+
+```zsh
+if command -v bdirenv >/dev/null 2>&1; then
+    eval "$(bdirenv hook zsh)"
+fi
+```
+
+`hook zsh` registers `__bdirenv_hook` with `add-zsh-hook precmd` and runs
+`bdirenv hook exec --shell zsh --session $$`. Re-sourcing is safe.
+
 ## Commands
 
 | Command | Meaning |
@@ -39,10 +65,10 @@ own loaded environment. Re-sourcing is safe.
 | `bdirenv disallow [PATH]` | Remove the allow record. Loaded variables are restored on the next hook run. |
 | `bdirenv status [PATH]` | Print path, content hash, allowed hash, and state (`allowed`, `not allowed`, `changed since allowed`). |
 | `bdirenv prune` | Remove allow records whose `.envrc` file no longer exists. |
-| `bdirenv hook fish` / `init fish` | Print the fish hook. |
-| `bdirenv hook exec [--session ID]` | Emit fish commands for the current directory. Used by the hook; also works manually. |
+| `bdirenv hook fish\|bash\|zsh` / `init` | Print the hook for that shell. |
+| `bdirenv hook exec [--shell fish\|bash\|zsh] [--session ID]` | Emit shell commands for the current directory. Used by the hooks; also works manually. |
 
-`--session` defaults to `$BDIRENV_SESSION`, then `default`.
+`--shell` defaults to `fish`; `--session` defaults to `$BDIRENV_SESSION`, then `default`.
 
 ## Storage
 
@@ -71,6 +97,6 @@ own loaded environment. Re-sourcing is safe.
 - Shell-managed variables `PWD`, `OLDPWD`, `SHLVL`, and `_` are ignored. Variables whose
   names are not valid identifiers and non-UTF-8 environment entries are skipped.
 - Changes to `.envrc` are noticed on the next prompt or directory change.
-- Hook output necessarily contains the values being exported (fish must evaluate them);
-  warnings and logs never include them. The state file keeps old values and is mode
-  `0600`.
+- Hook output necessarily contains the values being exported (the shell must evaluate
+  them); warnings and logs never include them. The state file keeps old values and is
+  mode `0600`.

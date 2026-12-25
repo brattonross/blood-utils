@@ -132,6 +132,26 @@ test "render_fish skips invalid variable names and blocks injection" {
     assert !is_valid_env_key("A=B")
 }
 
+test "sh_quote single-quotes and escapes single quotes for POSIX shells" {
+    assert sh_quote("plain") == "'plain'"
+    assert sh_quote("") == "''"
+    assert sh_quote("it's") == "'it'\\''s'"
+    assert sh_quote("a\\b") == "'a\\b'"
+    let tricky: str = "$(touch /tmp/bdirenv_pwned) `id` \"q\" ; | & > <\nnext"
+    assert sh_quote(tricky) == "'$(touch /tmp/bdirenv_pwned) `id` \"q\" ; | & > <\nnext'"
+    assert sh_quote("café") == "'café'"
+}
+
+test "render_sh skips invalid variable names and blocks injection" {
+    let changes: Vec<EnvChange> = Vec.new()
+    changes.push(EnvChange.Set { key: "GOOD", value: "a'b" })
+    changes.push(EnvChange.Set { key: "BAD; rm -rf /", value: "x" })
+    changes.push(EnvChange.Set { key: "9LIVES", value: "x" })
+    changes.push(EnvChange.Unset { key: "BAD KEY" })
+    changes.push(EnvChange.Unset { key: "GONE" })
+    assert render_sh(changes) == "export GOOD='a'\\''b'\nunset GONE\n"
+}
+
 test "format_env_entries sorts keys and preserves values" {
     let env: Map<str, str> = Map.new()
     env.insert("Z", "last")

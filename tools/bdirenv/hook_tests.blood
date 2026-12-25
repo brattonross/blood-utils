@@ -18,6 +18,43 @@ test "fish hook script registers PWD and prompt handlers with the shell pid" {
     assert script.len() > 80u64
 }
 
+test "bash and zsh hook scripts register a prompt hook with the shell pid" {
+    let bash: str = bash_hook_script()
+    assert bash.contains("bdirenv hook exec --shell bash --session $$$$")
+    assert bash.contains("PROMPT_COMMAND")
+    assert bash.contains("__bdirenv_hook")
+    assert !bash.contains("--on-variable")
+    let zsh: str = zsh_hook_script()
+    assert zsh.contains("bdirenv hook exec --shell zsh --session $$$$")
+    assert zsh.contains("add-zsh-hook precmd __bdirenv_hook")
+    assert zsh.contains("__bdirenv_hook")
+    assert parse_shell("fish") is .Some(Shell.Fish)
+    assert parse_shell("bash") is .Some(Shell.Bash)
+    assert parse_shell("zsh") is .Some(Shell.Zsh)
+    assert parse_shell("dash") is .None
+}
+
+test "evaluate_hook renders bash export and unset commands" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_hook_bash")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let proj: str = std.path.join(root, "proj")
+        std.sys.Fs.make_dir_all(proj)?
+        let envrc: str = std.path.join(proj, ".envrc")
+        let content: str = "export FOO=\"it's here\"\nunset REMOVE_ME\n"
+        std.sys.write_text(envrc, content)?
+        let store: AllowStore = AllowStore { dir: std.path.join(root, "data") }
+        allow_file(store, envrc, content)?
+        let base: Map<str, str> = hook_base_env()
+        let r: HookResult = evaluate_hook(Shell.Bash, proj, base, empty_state(), store)
+        assert r.warning.is_none()
+        assert r.output.contains("export FOO='it'\\''s here'\n")
+        assert r.output.contains("unset REMOVE_ME\n")
+        assert !r.output.contains("set -gx")
+    }
+}
+
 test "evaluate_hook loads, tracks, is idempotent and restores on leaving" {
     provide { std.sys.Host } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_hook_load")?
@@ -35,7 +72,7 @@ test "evaluate_hook loads, tracks, is idempotent and restores on leaving" {
         allow_file(store, envrc, content)?
 
         let base: Map<str, str> = hook_base_env()
-        let r1: HookResult = evaluate_hook(proj, base, empty_state(), store)
+        let r1: HookResult = evaluate_hook(Shell.Fish, proj, base, empty_state(), store)
         assert r1.warning.is_none()
         assert r1.changed
         assert r1.output.contains("set -gx FOO 'from_envrc'\n")
@@ -83,13 +120,13 @@ test "evaluate_hook loads, tracks, is idempotent and restores on leaving" {
         let _ = after.remove("REMOVE_ME")
 
         let st1: SessionState = parse_state(encode_state(r1.state))
-        let r2: HookResult = evaluate_hook(sub, after, move st1, store)
+        let r2: HookResult = evaluate_hook(Shell.Fish, sub, after, move st1, store)
         assert r2.output.is_empty()
         assert r2.warning.is_none()
         assert !r2.changed
 
         let st2: SessionState = parse_state(encode_state(r2.state))
-        let r3: HookResult = evaluate_hook(other, after, move st2, store)
+        let r3: HookResult = evaluate_hook(Shell.Fish, other, after, move st2, store)
         assert r3.warning.is_none()
         assert r3.changed
         assert state_is_empty(r3.state)
@@ -99,7 +136,7 @@ test "evaluate_hook loads, tracks, is idempotent and restores on leaving" {
         assert r3.output.contains("set -gx REMOVE_ME 'gone'\n")
         assert !r3.output.contains("KEEP")
 
-        let r4: HookResult = evaluate_hook(other, after, empty_state(), store)
+        let r4: HookResult = evaluate_hook(Shell.Fish, other, after, empty_state(), store)
         assert r4.output.is_empty()
         assert r4.warning.is_none()
         assert !r4.changed
@@ -119,7 +156,7 @@ test "evaluate_hook refuses unallowed and changed envrc once with a one-line war
         let store: AllowStore = AllowStore { dir: std.path.join(root, "data") }
         let base: Map<str, str> = hook_base_env()
 
-        let r1: HookResult = evaluate_hook(proj, base, empty_state(), store)
+        let r1: HookResult = evaluate_hook(Shell.Fish, proj, base, empty_state(), store)
         assert r1.output.is_empty()
         assert r1.changed
         assert r1.warning.is_some()
@@ -130,14 +167,14 @@ test "evaluate_hook refuses unallowed and changed envrc once with a one-line war
         }
         assert r1.state.warned
         let st1: SessionState = parse_state(encode_state(r1.state))
-        let r2: HookResult = evaluate_hook(proj, base, move st1, store)
+        let r2: HookResult = evaluate_hook(Shell.Fish, proj, base, move st1, store)
         assert r2.output.is_empty()
         assert r2.warning.is_none()
         assert !r2.changed
 
         allow_file(store, envrc, content)?
         let st2: SessionState = parse_state(encode_state(r2.state))
-        let r3: HookResult = evaluate_hook(proj, base, move st2, store)
+        let r3: HookResult = evaluate_hook(Shell.Fish, proj, base, move st2, store)
         assert r3.warning.is_none()
         assert r3.output.contains("set -gx FOO 'from_envrc'\n")
 
@@ -145,7 +182,7 @@ test "evaluate_hook refuses unallowed and changed envrc once with a one-line war
         let after: Map<str, str> = clone_env(base)
         after.insert("FOO", "from_envrc")
         let st3: SessionState = parse_state(encode_state(r3.state))
-        let r4: HookResult = evaluate_hook(proj, after, move st3, store)
+        let r4: HookResult = evaluate_hook(Shell.Fish, proj, after, move st3, store)
         assert r4.warning.is_some()
         if r4.warning is .Some(w) {
             assert w.contains("changed since it was allowed")
@@ -153,7 +190,7 @@ test "evaluate_hook refuses unallowed and changed envrc once with a one-line war
         }
         assert r4.output.contains("set -gx FOO 'old'\n")
         let st4: SessionState = parse_state(encode_state(r4.state))
-        let r5: HookResult = evaluate_hook(proj, after, move st4, store)
+        let r5: HookResult = evaluate_hook(Shell.Fish, proj, after, move st4, store)
         assert r5.output.is_empty()
         assert r5.warning.is_none()
         assert !r5.changed
@@ -173,7 +210,7 @@ test "evaluate_hook warns once when an allowed envrc fails to execute" {
         let store: AllowStore = AllowStore { dir: std.path.join(root, "data") }
         allow_file(store, envrc, content)?
         let base: Map<str, str> = hook_base_env()
-        let r1: HookResult = evaluate_hook(proj, base, empty_state(), store)
+        let r1: HookResult = evaluate_hook(Shell.Fish, proj, base, empty_state(), store)
         assert r1.output.is_empty()
         assert r1.changed
         assert r1.warning.is_some()
@@ -183,7 +220,7 @@ test "evaluate_hook warns once when an allowed envrc fails to execute" {
         }
         assert r1.state.warned
         let st1: SessionState = parse_state(encode_state(r1.state))
-        let r2: HookResult = evaluate_hook(proj, base, move st1, store)
+        let r2: HookResult = evaluate_hook(Shell.Fish, proj, base, move st1, store)
         assert r2.output.is_empty()
         assert r2.warning.is_none()
         assert !r2.changed

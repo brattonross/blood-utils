@@ -1,10 +1,37 @@
 namespace bdirenv
 
+@derive(Copy)
+pub enum Shell {
+    Fish,
+    Bash,
+    Zsh,
+}
+
 pub struct HookResult {
     pub output: str,
     pub warning: Option<str>,
     pub state: SessionState,
     pub changed: bool,
+}
+
+pub fn parse_shell(name: str) -> Option<Shell> {
+    if name == "fish" {
+        .Some(Shell.Fish)
+    } else if name == "bash" {
+        .Some(Shell.Bash)
+    } else if name == "zsh" {
+        .Some(Shell.Zsh)
+    } else {
+        Option.None
+    }
+}
+
+fn render_changes(shell: Shell, changes: [EnvChange]) -> str {
+    match shell {
+        .Fish => render_fish(changes),
+        .Bash => render_sh(changes),
+        .Zsh => render_sh(changes),
+    }
 }
 
 fn apply_restore(current_env: Map<str, str>, state: SessionState) -> Map<str, str> {
@@ -43,7 +70,15 @@ pub fn fish_hook_script() -> str {
     "function __bdirenv_hook --on-variable PWD --on-event fish_prompt\n    command bdirenv hook exec --session $$fish_pid | source\nend\n__bdirenv_hook\n"
 }
 
-pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: SessionState, store: AllowStore) -> HookResult needs { std.sys.Fs, std.sys.Process } {
+pub fn bash_hook_script() -> str {
+    "__bdirenv_hook() {\n    local __bdirenv_emit\n    __bdirenv_emit=\"$(command bdirenv hook exec --shell bash --session $$$$)\" || return\n    if [ -n \"$$__bdirenv_emit\" ]; then\n        eval \"$$__bdirenv_emit\"\n    fi\n}\ncase \";$${PROMPT_COMMAND-};\" in\n    *\";__bdirenv_hook;\"*) ;;\n    *) PROMPT_COMMAND=\"__bdirenv_hook$${PROMPT_COMMAND:+;$${PROMPT_COMMAND}}\" ;;\nesac\n__bdirenv_hook\n"
+}
+
+pub fn zsh_hook_script() -> str {
+    "__bdirenv_hook() {\n    local __bdirenv_emit\n    __bdirenv_emit=\"$(command bdirenv hook exec --shell zsh --session $$$$)\" || return\n    if [ -n \"$$__bdirenv_emit\" ]; then\n        eval \"$$__bdirenv_emit\"\n    fi\n}\nautoload -Uz add-zsh-hook\nadd-zsh-hook precmd __bdirenv_hook\n__bdirenv_hook\n"
+}
+
+pub fn evaluate_hook(shell: Shell, cwd: str, current_env: Map<str, str>, move old_state: SessionState, store: AllowStore) -> HookResult needs { std.sys.Fs, std.sys.Process } {
     let found: Option<str> = find_envrc(cwd)
     if found is .Some(envrc) {
         let content_opt: Option<str> = try {
@@ -66,7 +101,7 @@ pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: Sessi
                 let outcome: ExecOutcome = capture_envrc(envrc, base)
                 if outcome.ok {
                     let changes: Vec<EnvChange> = diff_env(current_env, outcome.env)
-                    let output: str = render_fish(changes)
+                    let output: str = render_changes(shell, changes)
                     let entries: Vec<TrackedVar> = tracked_entries(base, outcome.env)
                     let new_state: SessionState = SessionState { file: envrc, hash: content_hash, entries, warned: false, failed: false }
                     let changed: bool = !state_equal(old_state, new_state)
@@ -74,7 +109,7 @@ pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: Sessi
                 } else {
                     let warning: str = "bdirenv: $envrc failed to load"
                     let base_changes: Vec<EnvChange> = diff_env(current_env, base)
-                    let output: str = render_fish(base_changes)
+                    let output: str = render_changes(shell, base_changes)
                     let new_state: SessionState = SessionState { file: envrc, hash: content_hash, entries: Vec.new(), warned: true, failed: true }
                     let changed: bool = !state_equal(old_state, new_state)
                     HookResult { output, warning: .Some(warning), state: new_state, changed }
@@ -91,7 +126,7 @@ pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: Sessi
                 let warning: str = "bdirenv: $envrc $reason (run 'bdirenv allow')"
                 let base: Map<str, str> = apply_restore(current_env, old_state)
                 let changes: Vec<EnvChange> = diff_env(current_env, base)
-                let output: str = render_fish(changes)
+                let output: str = render_changes(shell, changes)
                 let new_state: SessionState = SessionState { file: envrc, hash: content_hash, entries: Vec.new(), warned: true, failed: false }
                 let changed: bool = !state_equal(old_state, new_state)
                 HookResult { output, warning: .Some(warning), state: new_state, changed }
@@ -103,7 +138,7 @@ pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: Sessi
             let warning: str = "bdirenv: $envrc could not be read"
             let base: Map<str, str> = apply_restore(current_env, old_state)
             let changes: Vec<EnvChange> = diff_env(current_env, base)
-            let output: str = render_fish(changes)
+            let output: str = render_changes(shell, changes)
             let new_state: SessionState = SessionState { file: envrc, hash: "", entries: Vec.new(), warned: true, failed: true }
             let changed: bool = !state_equal(old_state, new_state)
             HookResult { output, warning: .Some(warning), state: new_state, changed }
@@ -114,7 +149,7 @@ pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: Sessi
         }
         let base: Map<str, str> = apply_restore(current_env, old_state)
         let changes: Vec<EnvChange> = diff_env(current_env, base)
-        let output: str = render_fish(changes)
+        let output: str = render_changes(shell, changes)
         let new_state: SessionState = empty_state()
         let changed: bool = !state_equal(old_state, new_state)
         HookResult { output, warning: Option.None, state: new_state, changed }

@@ -1,0 +1,201 @@
+namespace findcompat
+
+pub enum Fault { Usage { msg: str } }
+
+priv fn unsupported(flag: str) -> Fault {
+    Fault.Usage { msg: "unsupported find option '$flag'" }
+}
+
+priv fn type_char(c: u8) -> Option<u8> {
+    if c == 'f' || c == 'd' || c == 'l' || c == 'x' || c == 'e' || c == 's' || c == 'p' || c == 'b' || c == 'c' {
+        .Some(c)
+    } else {
+        .None
+    }
+}
+
+priv fn add_types(mut opts: Vec<str>, value: str) fails { Fault } {
+    let i: u64 = 0u64
+    let start: u64 = 0u64
+    loop {
+        if i > value.len { break }
+        let at_end: bool = i == value.len
+        let comma: bool = if at_end { false } else { value.byte(i) == ',' }
+        if at_end || comma {
+            let part: str = value[start..i].trim()
+            if part.len != 1u64 {
+                fail Fault.Usage { msg: "unsupported find -type '$value'" }
+            }
+            let Option.Some(t) = type_char(part.byte(0u64)) else {
+                fail Fault.Usage { msg: "unsupported find -type '$value'" }
+            }
+            opts.push("-t")
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1u64)
+            b.push_byte(t)
+            opts.push(std.bytes.Bytes.into_str_lossy(move b))
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+}
+
+pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
+    let opts: Vec<str> = Vec.new()
+    let paths: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < words.len {
+        let w: str = words[i].clone()
+        if w.starts_with("-") || w == "!" || w == "(" || w == ")" {
+            break
+        }
+        paths.push(w)
+        i += 1u64
+    }
+    if paths.len() == 0u64 {
+        paths.push(".")
+    }
+    opts.push("-H")
+    opts.push("-I")
+    let have_type: bool = false
+    let have_glob: bool = false
+    let ignore_case: bool = false
+    let pattern: str = "."
+    let full_path: bool = false
+    while i < words.len {
+        let w: str = words[i].clone()
+        if w == "-maxdepth" || w == "-mindepth" {
+            if i + 1u64 >= words.len {
+                fail Fault.Usage { msg: "find $w requires a value" }
+            }
+            opts.push(if w == "-maxdepth" { "-d" } else { "--min-depth" })
+            opts.push(words[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if w == "-type" {
+            if have_type {
+                fail unsupported(w)
+            }
+            if i + 1u64 >= words.len {
+                fail Fault.Usage { msg: "find -type requires a value" }
+            }
+            add_types(mut opts, words[i + 1u64])?
+            have_type = true
+            i += 2u64
+            continue
+        }
+        if w == "-name" || w == "-iname" {
+            if have_glob {
+                fail unsupported(w)
+            }
+            if i + 1u64 >= words.len {
+                fail Fault.Usage { msg: "find $w requires a value" }
+            }
+            let pat: str = words[i + 1u64].clone()
+            if std.bytes.find_byte(pat, 0, pat.len, '/') < pat.len {
+                fail unsupported(w)
+            }
+            pattern = pat
+            have_glob = true
+            if w == "-iname" {
+                ignore_case = true
+            }
+            i += 2u64
+            continue
+        }
+        if w == "-not" || w == "!" {
+            if i + 1u64 >= words.len {
+                fail Fault.Usage { msg: "find $w requires an expression" }
+            }
+            let next: str = words[i + 1u64].clone()
+            if next == "-path" || next == "-name" || next == "-iname" {
+                if i + 2u64 >= words.len {
+                    fail Fault.Usage { msg: "find $next requires a value" }
+                }
+                let pat: str = words[i + 2u64].clone()
+                if next == "-name" && std.bytes.find_byte(pat, 0, pat.len, '/') < pat.len {
+                    fail unsupported(next)
+                }
+                opts.push("-E")
+                opts.push(pat)
+                i += 3u64
+                continue
+            }
+            fail unsupported(next)
+        }
+        if w == "-path" || w == "-wholename" || w == "-ipath" {
+            fail unsupported(w)
+        }
+        if w == "-print" || w == "-a" || w == "-and" {
+            i += 1u64
+            continue
+        }
+        if w == "-print0" {
+            opts.push("-0")
+            i += 1u64
+            continue
+        }
+        if w == "-depth" {
+            fail unsupported(w)
+        }
+        if w == "-L" || w == "-H" || w == "-P" {
+            if w == "-L" {
+                opts.push("-L")
+                i += 1u64
+                continue
+            }
+            fail unsupported(w)
+        }
+        fail unsupported(w)
+    }
+    let out: Vec<str> = Vec.with_capacity(opts.len() + 8u64)
+    for x in move opts {
+        out.push(x)
+    }
+    if ignore_case {
+        out.push("-i")
+    }
+    if full_path {
+        out.push("-p")
+    }
+    if have_glob {
+        out.push("-g")
+    }
+    out.push(pattern)
+    for p in move paths {
+        out.push(p)
+    }
+    out
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+    let bfd: str = std.sys.which("bfd", std.sys.WhichMode.BinaryOnly) ?? "/home/ross/.local/bin/bfd"
+    let words: Vec<str> = try {
+        translate(args.view_of())?
+    } catch {
+        Fault.Usage { msg } => {
+            std.sys.Stdio.eprintln("findcompat: $msg")
+            return 2u8
+        },
+    }
+    let argv: Vec<str> = Vec.with_capacity(words.len() + 1u64)
+    argv.push("bfd")
+    for w in move words {
+        argv.push(w)
+    }
+    let env: std.sys.EnvMap = std.sys.Env.snapshot()
+    std.sys.exec_replace(bfd, argv, env) catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("findcompat: exec bfd: ${(std.os.Errno { code }).message()}")
+            return 127u8
+        },
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        let args: Vec<str> = std.os.args()
+        run(args)
+    }
+}

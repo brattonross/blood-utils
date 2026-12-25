@@ -1,14 +1,252 @@
 namespace grepcompat
 
-/// Translate GNU grep flags to the ripgrep-style flags bgrep understands, then exec bgrep.
-pub fn translate(words: [str]) -> Vec<str> {
-    let out: Vec<str> = Vec.with_capacity(words.len() + 8u64)
+/// Translate GNU grep flags and BRE patterns to the ripgrep-style flags bgrep understands, then exec bgrep.
+@derive(Copy, Eq)
+priv enum RegexMode { Basic, Extended, Fixed, Pcre }
+
+@derive(Copy)
+priv struct Scan {
+    mode: RegexMode,
+    explicit: bool,
+}
+
+priv fn short_takes_value(c: u8) -> bool {
+    c == 'e' || c == 'f' || c == 'm' || c == 'A' || c == 'B' || c == 'C' || c == 'd' || c == 'D'
+}
+
+priv fn long_takes_value(name: str) -> bool {
+    name == "--regexp" || name == "--file" || name == "--max-count" || name == "--after-context"
+        || name == "--before-context" || name == "--context" || name == "--include" || name == "--exclude"
+        || name == "--exclude-dir" || name == "--exclude-from" || name == "--label" || name == "--binary-files"
+        || name == "--directories" || name == "--devices" || name == "--group-separator"
+}
+
+priv fn short_flag(c: u8) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    b.push_byte('-')
+    b.push_byte(c)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn scan(words: [str]) -> Scan {
+    let mode: RegexMode = .Basic
+    let explicit: bool = false
     let after_dash: bool = false
     let i: u64 = 0u64
-    while i < words.len() {
+    while i < words.len {
         let a: str = words[i].clone()
         if after_dash {
-            out.push(a)
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after_dash = true
+            i += 1u64
+            continue
+        }
+        if a.starts_with("--") {
+            let eq: u64 = std.bytes.find_byte(a, 0, a.len, 61u8)
+            let name: str = if eq < a.len { a[0..eq].clone() } else { a.clone() }
+            if name == "--extended-regexp" { mode = .Extended }
+            else if name == "--basic-regexp" { mode = .Basic }
+            else if name == "--fixed-strings" { mode = .Fixed }
+            else if name == "--perl-regexp" { mode = .Pcre }
+            else if name == "--regexp" || name == "--file" { explicit = true }
+            if eq >= a.len && long_takes_value(name) {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        if a.len > 1u64 && a.starts_with("-") {
+            let j: u64 = 1u64
+            let skip_next: bool = false
+            while j < a.len {
+                let c: u8 = a.byte(j)
+                if c == 'E' { mode = .Extended; j += 1u64; continue }
+                if c == 'G' { mode = .Basic; j += 1u64; continue }
+                if c == 'F' { mode = .Fixed; j += 1u64; continue }
+                if c == 'P' { mode = .Pcre; j += 1u64; continue }
+                if c == 'e' || c == 'f' { explicit = true }
+                if short_takes_value(c) {
+                    if j + 1u64 == a.len { skip_next = true }
+                    break
+                }
+                j += 1u64
+            }
+            i += if skip_next { 2u64 } else { 1u64 }
+            continue
+        }
+        i += 1u64
+    }
+    Scan { mode, explicit }
+}
+
+priv fn bracket_end(pat: str, start: u64) -> u64 {
+    let n: u64 = pat.len
+    let i: u64 = start + 1u64
+    if i >= n { return 0u64 }
+    if pat.byte(i) == '^' { i += 1u64 }
+    if i < n && pat.byte(i) == ']' { i += 1u64 }
+    while i < n {
+        let c: u8 = pat.byte(i)
+        if c == '\\' && i + 1u64 < n {
+            i += 2u64
+            continue
+        }
+        if c == '[' && i + 1u64 < n {
+            let inner: u8 = pat.byte(i + 1u64)
+            if inner == ':' || inner == '.' || inner == '=' {
+                let j: u64 = i + 2u64
+                while j + 1u64 < n && !(pat.byte(j) == inner && pat.byte(j + 1u64) == ']') { j += 1u64 }
+                if j + 1u64 < n {
+                    i = j + 2u64
+                    continue
+                }
+                return 0u64
+            }
+        }
+        if c == ']' { return i + 1u64 }
+        i += 1u64
+    }
+    0u64
+}
+
+priv fn keep_escape(c: u8) -> bool {
+    c == '.' || c == '*' || c == '[' || c == ']' || c == '^' || c == '$' || c == '\\'
+        || c == 'b' || c == 'B' || c == 'w' || c == 'W' || c == 's' || c == 'S' || c == 'd' || c == 'D'
+        || c == 'p' || c == 'P'
+}
+
+priv fn translate_bre(pat: str) -> (str, bool) {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 8u64)
+    let needs_pcre: bool = false
+    let can_repeat: bool = false
+    let i: u64 = 0u64
+    while i < pat.len {
+        let c: u8 = pat.byte(i)
+        if c == '[' {
+            let end: u64 = bracket_end(pat, i)
+            if end > i {
+                out.push_str(pat[i..end])
+                i = end
+                can_repeat = true
+                continue
+            }
+            out.push_byte('\\')
+            out.push_byte('[')
+            i += 1u64
+            can_repeat = true
+            continue
+        }
+        if c == '\\' {
+            if i + 1u64 >= pat.len {
+                out.push_byte('\\')
+                out.push_byte('\\')
+                i += 1u64
+                can_repeat = false
+                continue
+            }
+            let n: u8 = pat.byte(i + 1u64)
+            if n == '(' { out.push_str("("); i += 2u64; can_repeat = false; continue }
+            if n == ')' { out.push_str(")"); i += 2u64; can_repeat = true; continue }
+            if n == '{' { out.push_byte('{'); i += 2u64; can_repeat = false; continue }
+            if n == '}' { out.push_byte('}'); i += 2u64; can_repeat = true; continue }
+            if n == '+' { out.push_byte('+'); i += 2u64; can_repeat = true; continue }
+            if n == '?' { out.push_byte('?'); i += 2u64; can_repeat = true; continue }
+            if n == '|' { out.push_byte('|'); i += 2u64; can_repeat = false; continue }
+            if n >= '1' && n <= '9' {
+                needs_pcre = true
+                out.push_byte('\\')
+                out.push_byte(n)
+                i += 2u64
+                can_repeat = true
+                continue
+            }
+            if keep_escape(n) {
+                out.push_byte('\\')
+                out.push_byte(n)
+            } else {
+                out.push_byte(n)
+            }
+            i += 2u64
+            can_repeat = true
+            continue
+        }
+        if c == '(' || c == ')' || c == '{' || c == '}' || c == '+' || c == '?' || c == '|' {
+            out.push_byte('\\')
+            out.push_byte(c)
+            i += 1u64
+            can_repeat = true
+            continue
+        }
+        if c == '*' {
+            if !can_repeat {
+                out.push_byte('\\')
+                out.push_byte('*')
+            } else {
+                out.push_byte('*')
+            }
+            i += 1u64
+            can_repeat = false
+            continue
+        }
+        if c == '^' || c == '$' {
+            out.push_byte(c)
+            i += 1u64
+            can_repeat = false
+            continue
+        }
+        out.push_byte(c)
+        i += 1u64
+        can_repeat = true
+    }
+    (std.bytes.Bytes.into_str_lossy(move out), needs_pcre)
+}
+
+priv fn translate_pattern(pat: str, mode: RegexMode) -> (str, bool) {
+    if mode is RegexMode.Basic {
+        return translate_bre(pat)
+    }
+    (pat.clone(), false)
+}
+
+priv fn exclude_dir(mut out: Vec<str>, dir: str) {
+    let d: str = dir.clone()
+    if d.len > 2u64 && d.starts_with("./") {
+        d = d[2u64..d.len].clone()
+    }
+    while d.len > 0u64 && d.byte(d.len - 1u64) == '/' {
+        d = d[0u64..d.len - 1u64].clone()
+    }
+    if d.len == 0u64 { return }
+    out.push("-g")
+    out.push("!$d/**")
+    if std.bytes.find_byte(d, 0, d.len, 47u8) >= d.len {
+        out.push("-g")
+        out.push("!**/$d/**")
+    }
+}
+
+pub fn translate(words: [str]) -> Vec<str> {
+    let info: Scan = scan(words)
+    let out: Vec<str> = Vec.with_capacity(words.len() + 8u64)
+    let needs_pcre: bool = false
+    let have_pattern: bool = false
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < words.len {
+        let a: str = words[i].clone()
+        if after_dash {
+            if !info.explicit && !have_pattern {
+                let (pat, pcre) = translate_pattern(a, info.mode)
+                out.push(pat)
+                have_pattern = true
+                if pcre { needs_pcre = true }
+            } else {
+                out.push(a)
+            }
             i += 1u64
             continue
         }
@@ -19,61 +257,188 @@ pub fn translate(words: [str]) -> Vec<str> {
             continue
         }
         if a.starts_with("--") {
-            if a == "--extended-regexp" || a == "--recursive" || a == "--basic-regexp" {
+            let eq: u64 = std.bytes.find_byte(a, 0, a.len, 61u8)
+            let name: str = if eq < a.len { a[0..eq].clone() } else { a.clone() }
+            let has_val: bool = eq < a.len
+            let val: str = if has_val { a[eq + 1u64..a.len].clone() } else { "" }
+            if name == "--extended-regexp" || name == "--basic-regexp" || name == "--recursive" {
                 i += 1u64
                 continue
             }
-            if a == "--dereference-recursive" {
-                out.push("-L".clone())
-            } else if a == "--silent" {
-                out.push("--quiet".clone())
-            } else if a.starts_with("--colour=") {
-                out.push("--color=${a[9u64..a.len()]}".clone())
-            } else {
-                out.push(a)
+            if name == "--dereference-recursive" {
+                out.push("-L")
+                i += 1u64
+                continue
             }
+            if name == "--silent" {
+                out.push("--quiet")
+                i += 1u64
+                continue
+            }
+            if name == "--perl-regexp" {
+                out.push("--pcre2")
+                i += 1u64
+                continue
+            }
+            if name == "--colour" {
+                if has_val {
+                    out.push("--color=$val")
+                } else {
+                    out.push("--color=always")
+                }
+                i += 1u64
+                continue
+            }
+            if name == "--color" {
+                if has_val {
+                    out.push(a)
+                } else {
+                    out.push("--color=always")
+                }
+                i += 1u64
+                continue
+            }
+            if name == "--include" || name == "--exclude" || name == "--exclude-dir" {
+                let value: str = if has_val {
+                    val
+                } else if i + 1u64 < words.len {
+                    i += 1u64
+                    words[i].clone()
+                } else {
+                    ""
+                }
+                if name == "--include" {
+                    out.push("-g")
+                    out.push(value)
+                } else if name == "--exclude" {
+                    out.push("-g")
+                    out.push("!$value")
+                } else {
+                    exclude_dir(mut out, value)
+                }
+                i += 1u64
+                continue
+            }
+            if name == "--binary-files" {
+                let value: str = if has_val {
+                    val
+                } else if i + 1u64 < words.len {
+                    i += 1u64
+                    words[i].clone()
+                } else {
+                    ""
+                }
+                if value == "text" { out.push("-a") }
+                i += 1u64
+                continue
+            }
+            if name == "--regexp" {
+                let value: str = if has_val {
+                    val
+                } else if i + 1u64 < words.len {
+                    i += 1u64
+                    words[i].clone()
+                } else {
+                    ""
+                }
+                let (pat, pcre) = translate_pattern(value, info.mode)
+                out.push("-e")
+                out.push(pat)
+                have_pattern = true
+                if pcre { needs_pcre = true }
+                i += 1u64
+                continue
+            }
+            if name == "--file" {
+                out.push("--file")
+                if has_val {
+                    out.push(val)
+                } else if i + 1u64 < words.len {
+                    i += 1u64
+                    out.push(words[i].clone())
+                }
+                i += 1u64
+                continue
+            }
+            if !has_val && long_takes_value(name) {
+                out.push(a)
+                if i + 1u64 < words.len {
+                    i += 1u64
+                    out.push(words[i].clone())
+                }
+                i += 1u64
+                continue
+            }
+            out.push(a)
             i += 1u64
             continue
         }
-        if a.len() > 1u64 && a.starts_with("-") {
+        if a.len > 1u64 && a.starts_with("-") {
             let j: u64 = 1u64
-            while j < a.len() {
+            while j < a.len {
                 let c: u8 = a.byte(j)
                 if c == 'E' || c == 'G' || c == 'r' {
                     j += 1u64
                     continue
                 }
-                if c == 'R' { out.push("-L".clone()); j += 1u64; continue }
-                if c == 's' { out.push("--no-messages".clone()); j += 1u64; continue }
-                if c == 'h' { out.push("-I".clone()); j += 1u64; continue }
-                if c == 'L' { out.push("--files-without-match".clone()); j += 1u64; continue }
-                if c == 'z' { out.push("--null-data".clone()); j += 1u64; continue }
-                if c == 'Z' { out.push("-0".clone()); j += 1u64; continue }
-                if c == 'e' || c == 'f' || c == 'm' || c == 'A' || c == 'B' || c == 'C' {
-                    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
-                    b.push_byte('-')
-                    b.push_byte(c)
-                    out.push(std.text.from_utf8_lossy(b.view_of()))
-                    if j + 1u64 < a.len {
-                        out.push(a[j + 1u64..a.len()].clone())
-                    } else if i + 1u64 < words.len() {
+                if c == 'R' { out.push("-L"); j += 1u64; continue }
+                if c == 's' { out.push("--no-messages"); j += 1u64; continue }
+                if c == 'h' { out.push("-I"); j += 1u64; continue }
+                if c == 'I' { j += 1u64; continue }
+                if c == 'L' { out.push("--files-without-match"); j += 1u64; continue }
+                if c == 'z' { out.push("--null-data"); j += 1u64; continue }
+                if c == 'Z' { out.push("-0"); j += 1u64; continue }
+                if c == 'F' || c == 'P' {
+                    out.push(short_flag(c))
+                    j += 1u64
+                    continue
+                }
+                if short_takes_value(c) {
+                    let value: str = if j + 1u64 < a.len {
+                        a[j + 1u64..a.len].clone()
+                    } else if i + 1u64 < words.len {
                         i += 1u64
-                        out.push(words[i].clone())
+                        words[i].clone()
+                    } else {
+                        ""
                     }
-                    j = a.len()
+                    if c == 'e' {
+                        let (pat, pcre) = translate_pattern(value, info.mode)
+                        out.push("-e")
+                        out.push(pat)
+                        have_pattern = true
+                        if pcre { needs_pcre = true }
+                    } else if c == 'f' {
+                        out.push("-f")
+                        out.push(value)
+                    } else {
+                        out.push(short_flag(c))
+                        out.push(value)
+                    }
+                    j = a.len
                 } else {
-                    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
-                    b.push_byte('-')
-                    b.push_byte(c)
-                    out.push(std.text.from_utf8_lossy(b.view_of()))
+                    out.push(short_flag(c))
                     j += 1u64
                 }
             }
             i += 1u64
             continue
         }
-        out.push(a)
+        if !info.explicit && !have_pattern {
+            let (pat, pcre) = translate_pattern(a, info.mode)
+            out.push(pat)
+            have_pattern = true
+            if pcre { needs_pcre = true }
+        } else {
+            out.push(a)
+        }
         i += 1u64
+    }
+    if needs_pcre {
+        let with_p: Vec<str> = Vec.with_capacity(out.len() + 1u64)
+        with_p.push("-P")
+        for x in move out { with_p.push(x) }
+        return with_p
     }
     out
 }
@@ -82,7 +447,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
     let bgrep: str = std.sys.which("bgrep", std.sys.WhichMode.BinaryOnly) ?? "/home/ross/.local/bin/bgrep"
     let words: Vec<str> = translate(args.view_of())
     let argv: Vec<str> = Vec.with_capacity(words.len() + 1u64)
-    argv.push("bgrep".clone())
+    argv.push("bgrep")
     for w in move words { argv.push(w) }
     let env: std.sys.EnvMap = std.sys.Env.snapshot()
     std.sys.exec_replace(bgrep, argv, env) catch {

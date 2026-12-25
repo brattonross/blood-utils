@@ -1,0 +1,7 @@
+Package {
+    name: "findcompat"
+    version: "0.1.0"
+    src: "."
+    entry: "findcompat.main"
+    ffi: Ffi {}
+}

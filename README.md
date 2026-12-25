@@ -8,7 +8,8 @@ Personal collection of pure-Blood CLI rewrites, as a single Blood workspace.
 | [`bdirenv`](tools/bdirenv/) | Minimal direnv-style environment switcher for fish, bash, and zsh |
 | [`beza`](tools/beza/) | Small `eza`/`ls` replacement |
 | [`bfetch`](tools/bfetch/) | Small fastfetch-style system summary |
-| [`grepcompat`](tools/grepcompat/) | GNU `grep` flag front-end that execs `bgrep` |
+| [`findcompat`](tools/findcompat/) | GNU `find` front-end that execs `bfd` and falls back for unsupported expressions |
+| [`grepcompat`](tools/grepcompat/) | GNU `grep` flag and BRE pattern front-end that execs `bgrep` |
 | [`transfusion`](tools/transfusion/) | `tf`, a directory jumper inspired by zoxide |
 
 Each tool's `README.md` covers its CLI, shell setup, tests, and benchmarks.

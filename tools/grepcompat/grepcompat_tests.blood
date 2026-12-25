@@ -38,3 +38,22 @@ test "fuzz: tape-driven flag streams translate without trapping" (seed: u64, mut
         assert a.len() > 0u64 || args.len() > 0u64
     }
 }
+
+test "translate converts GNU BRE patterns, includes, exclude-dirs and -I" {
+    let a: Vec<str> = translate(words(["foo\\|bar", "f"]))
+    assert a.len() == 2u64 && a[0] == "foo|bar" && a[1] == "f"
+    let b: Vec<str> = translate(words(["Foo {", "f"]))
+    assert b.len() == 2u64 && b[0] == "Foo \\{" && b[1] == "f"
+    let c: Vec<str> = translate(words(["main(", "f"]))
+    assert c.len() == 2u64 && c[0] == "main\\(" && c[1] == "f"
+    let d: Vec<str> = translate(words(["-F", "foo\\|bar", "f"]))
+    assert d.len() == 3u64 && d[0] == "-F" && d[1] == "foo\\|bar" && d[2] == "f"
+    let e: Vec<str> = translate(words(["-E", "foo|bar", "f"]))
+    assert e.len() == 2u64 && e[0] == "foo|bar" && e[1] == "f"
+    let g: Vec<str> = translate(words(["-RIn", "alpha", "."]))
+    assert g.len() == 4u64 && g[0] == "-L" && g[1] == "-n" && g[2] == "alpha" && g[3] == "."
+    let h: Vec<str> = translate(words(["-rn", "alpha", ".", "--include=*.blood", "--exclude-dir=out"]))
+    assert h.len() == 9u64 && h[0] == "-n" && h[1] == "alpha" && h[2] == "." && h[3] == "-g" && h[4] == "*.blood" && h[5] == "-g" && h[6] == "!out/**" && h[7] == "-g" && h[8] == "!**/out/**"
+    let k: Vec<str> = translate(words(["\\(foo\\) \\1", "f"]))
+    assert k.len() == 3u64 && k[0] == "-P" && k[1] == "(foo) \\1" && k[2] == "f"
+}

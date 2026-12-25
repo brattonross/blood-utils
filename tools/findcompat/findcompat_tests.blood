@@ -1,0 +1,27 @@
+namespace findcompat
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs {
+        out.push(x.clone())
+    }
+    out
+}
+
+test "translate converts common find expressions to bfd arguments" {
+    let a: Vec<str> = translate(words(["examples", "-name", "*_tests.blood"]))?
+    assert a.len() == 5u64 && a[0] == "-H" && a[1] == "-I" && a[2] == "-g" && a[3] == "*_tests.blood" && a[4] == "examples"
+    let b: Vec<str> = translate(words(["-type", "f", "-maxdepth", "3", "-iname", "*.blood"]))?
+    assert b.len() == 10u64 && b[0] == "-H" && b[1] == "-I" && b[2] == "-t" && b[3] == "f" && b[4] == "-d" && b[5] == "3" && b[6] == "-i" && b[7] == "-g" && b[8] == "*.blood" && b[9] == "."
+    let c: Vec<str> = translate(words([".", "-type", "f", "-not", "-path", "*/.git/*"]))?
+    assert c.len() == 8u64 && c.contains("-E") && c.contains("*/.git/*") && c[6] == "." && c[7] == "."
+    let d: Vec<str> = translate(words(["-print0", "-name", "*.toml"]))?
+    assert d.contains("-0") && d.contains("-g")
+    let failed: bool = try {
+        let _ = translate(words([".", "-printf", "%p\n"]))?
+        false
+    } catch {
+        Fault.Usage { .. } => true,
+    }
+    assert failed
+}

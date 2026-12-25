@@ -9,3 +9,12 @@ grep -E 'a|b' file
 ```
 
 Handles common grep flags (`-E`, `-r`, `-R`, `-s`, `-h`, `-L`, `-z`, `-Z`, `--color`, etc.).
+
+## Test and benchmark
+
+```sh
+blood check
+blood test
+blood test --fuzz 5s
+./bench.sh
+```

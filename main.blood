@@ -1,0 +1,528 @@
+namespace barchive
+
+pub const VERSION: str = "barchive 0.1.0"
+
+pub enum Fault {
+    Usage { msg: str },
+    Fail { msg: str },
+}
+
+pub const HELP: str = "barchive 0.1.0 — extract and list tar/zip archives
+
+Usage:
+  barchive tar -xf ARCHIVE [-C DIR] [--strip-components N] [-v] [MEMBER...]
+  barchive tar -tf ARCHIVE [MEMBER...]
+  barchive unzip [-d DIR] [-o|-n] [-l|-t|-p] [--strip-components N] ARCHIVE [MEMBER...]
+
+When invoked through a tar/unzip shim, the mode comes from BLOOD_SHIM_TOOL.
+"
+
+const MAX_OUT: u64 = 2_147_483_648u64
+
+@derive(Copy)
+priv enum Tool { Tar, Unzip }
+
+@derive(Copy)
+priv enum ExtractMode { Extract, List }
+
+struct TarOpts {
+    mode: Option<ExtractMode> = .None,
+    archive: str = "",
+    directory: str = ".",
+    strip: u64 = 0u64,
+    verbose: bool = false,
+    overwrite: bool = true,
+    members: Vec<str> = [],
+}
+
+@derive(Copy)
+priv enum ZipAction { Extract, List, Test, Pipe }
+
+struct ZipOpts {
+    action: ZipAction = .Extract,
+    archive: str = "",
+    directory: str = ".",
+    strip: u64 = 0u64,
+    verbose: bool = false,
+    overwrite: bool = true,
+    members: Vec<str> = [],
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        std.sys.Process.ignore_sigpipe()
+        let args: Vec<str> = std.os.args()
+        try {
+            run(args)?
+            0u8
+        } catch {
+            Fault.Usage { msg } => { std.sys.Stdio.eprintln(msg); 2u8 },
+            Fault.Fail { msg } => { std.sys.Stdio.eprintln("barchive: $msg"); 1u8 },
+        }
+    }
+}
+
+priv fn tool_of(args: Vec<str>) -> (Tool, Vec<str>) needs { std.sys.Env } fails { Fault } {
+    if std.sys.Env.var("BLOOD_SHIM_TOOL") is .Some(t) {
+        if t == "tar" { return (Tool.Tar, args.clone()) }
+        if t == "unzip" { return (Tool.Unzip, args.clone()) }
+    }
+    if args.len() == 0u64 { fail Fault.Usage { msg: HELP } }
+    if args[0u64] == "tar" { return (Tool.Tar, args.slice(1u64, args.len())) }
+    if args[0u64] == "unzip" { return (Tool.Unzip, args.slice(1u64, args.len())) }
+    if args[0u64] == "-h" || args[0u64] == "--help" { fail Fault.Usage { msg: HELP } }
+    if args[0u64] == "-v" || args[0u64] == "--version" { return (Tool.Tar, ["--version".clone()]) }
+    fail Fault.Usage { msg: HELP }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let (tool, rest): (Tool, Vec<str>) = tool_of(args)?
+    match tool {
+        .Tar => run_tar(rest)?,
+        .Unzip => run_unzip(rest)?,
+    }
+    0u8
+}
+
+priv fn parse_num(text: str, what: str) -> u64 fails { Fault } {
+    let out: u64 = try { std.text.parse_u64(text)? } catch { _ => fail Fault.Usage { msg: "barchive: invalid $what '$text'" } }
+    out
+}
+
+priv fn need_next(args: [str], i: u64, flag: str) -> (str, u64) fails { Fault } {
+    if i >= args.len() { fail Fault.Usage { msg: "barchive: $flag requires a value" } }
+    (args[i].clone(), i + 1u64)
+}
+
+priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
+    let o: TarOpts = TarOpts {}
+    let after: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i += 1u64
+        if !after && a == "--" { after = true; continue }
+        if !after && (a == "-h" || a == "--help") { fail Fault.Usage { msg: HELP } }
+        if !after && a == "--version" { fail Fault.Usage { msg: "$VERSION\n" } }
+        if !after && a == "--extract" { o.mode = .Some(.Extract); continue }
+        if !after && a == "--list" { o.mode = .Some(.List); continue }
+        if !after && a == "--verbose" { o.verbose = true; continue }
+        if !after && a == "--overwrite" { o.overwrite = true; continue }
+        if !after && (a == "--no-same-owner" || a == "--no-same-permissions" || a == "--no-overwrite-dir") { continue }
+        if !after && a == "--strip-components" {
+            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            i = pair.1
+            o.strip = parse_num(pair.0, "--strip-components")?
+            continue
+        }
+        if !after && a.starts_with("--strip-components=") {
+            o.strip = parse_num(a[19u64..a.len()].clone(), "--strip-components")?
+            continue
+        }
+        if !after && a == "--file" {
+            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            i = pair.1
+            o.archive = pair.0
+            continue
+        }
+        if !after && a.starts_with("--file=") {
+            o.archive = a[7u64..a.len()].clone()
+            continue
+        }
+        if !after && a == "--directory" || (!after && a == "-C") {
+            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            i = pair.1
+            o.directory = pair.0
+            continue
+        }
+        if !after && a.len() > 1u64 && a.starts_with("-") {
+            let j: u64 = 1u64
+            while j < a.len() {
+                let c: u8 = a.byte(j)
+                if c == 'x' { o.mode = .Some(.Extract) }
+                else if c == 't' { o.mode = .Some(.List) }
+                else if c == 'v' { o.verbose = true }
+                else if c == 'z' || c == 'J' || c == 'j' { () }
+                else if c == 'f' || c == 'C' {
+                    if j + 1u64 < a.len() {
+                        let val: str = a[j + 1u64..a.len()].clone()
+                        if c == 'f' { o.archive = val } else { o.directory = val }
+                        j = a.len()
+                        continue
+                    }
+                    let pair: (str, u64) = need_next(args.view_of(), i, "-${std.text.from_scalar(c.to_u32())}")?
+                    i = pair.1
+                    if c == 'f' { o.archive = pair.0 } else { o.directory = pair.0 }
+                    j = a.len()
+                    continue
+                } else {
+                    fail Fault.Usage { msg: "barchive: unknown tar option -${std.text.from_scalar(c.to_u32())}" }
+                }
+                j += 1u64
+            }
+            continue
+        }
+        if o.archive.len() == 0u64 && !after && args[i - 1u64].byte(0u64) == '-' {
+            o.archive = a
+        } else {
+            o.members.push(a)
+        }
+    }
+    if o.archive.len() == 0u64 { fail Fault.Usage { msg: "barchive: tar archive path required (-f ARCHIVE)" } }
+    if o.mode is .None { fail Fault.Usage { msg: "barchive: tar requires -x or -t" } }
+    o
+}
+
+priv fn parse_unzip(args: Vec<str>) -> ZipOpts fails { Fault } {
+    let o: ZipOpts = ZipOpts {}
+    let after: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i += 1u64
+        if !after && a == "--" { after = true; continue }
+        if !after && (a == "-h" || a == "--help") { fail Fault.Usage { msg: HELP } }
+        if !after && a == "--version" { fail Fault.Usage { msg: "$VERSION\n" } }
+        if !after && a == "--strip-components" {
+            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            i = pair.1
+            o.strip = parse_num(pair.0, "--strip-components")?
+            continue
+        }
+        if !after && a.starts_with("--strip-components=") {
+            o.strip = parse_num(a[19u64..a.len()].clone(), "--strip-components")?
+            continue
+        }
+        if !after && a == "--list" { o.action = .List; continue }
+        if !after && a == "--test" { o.action = .Test; continue }
+        if !after && a == "--verbose" { o.verbose = true; continue }
+        if !after && a == "--directory" {
+            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            i = pair.1
+            o.directory = pair.0
+            continue
+        }
+        if !after && a.len() > 1u64 && a.starts_with("-") {
+            let j: u64 = 1u64
+            while j < a.len() {
+                let c: u8 = a.byte(j)
+                if c == 'l' { o.action = .List }
+                else if c == 't' { o.action = .Test }
+                else if c == 'p' { o.action = .Pipe }
+                else if c == 'q' { () }
+                else if c == 'o' { o.overwrite = true }
+                else if c == 'n' { o.overwrite = false }
+                else if c == 'v' { o.verbose = true }
+                else if c == 'd' {
+                    if j + 1u64 < a.len() {
+                        o.directory = a[j + 1u64..a.len()].clone()
+                        j = a.len()
+                        continue
+                    }
+                    let pair: (str, u64) = need_next(args.view_of(), i, "-d")?
+                    i = pair.1
+                    o.directory = pair.0
+                    j = a.len()
+                    continue
+                } else {
+                    fail Fault.Usage { msg: "barchive: unknown unzip option -${std.text.from_scalar(c.to_u32())}" }
+                }
+                j += 1u64
+            }
+            continue
+        }
+        if o.archive.len() == 0u64 {
+            o.archive = a
+        } else {
+            o.members.push(a)
+        }
+    }
+    if o.archive.len() == 0u64 { fail Fault.Usage { msg: "barchive: zip archive path required" } }
+    o
+}
+
+priv fn starts_with(data: [u8], prefix: [u8]) -> bool {
+    data.len() >= prefix.len() && std.bytes.eq(data[0..prefix.len()], prefix)
+}
+
+pub fn decompress_tar(data: Vec<u8>, name: str) -> Vec<u8> fails { Fault } {
+    let raw: [u8] = data.view_of()
+    let lower: str = std.text.ascii_lower_str(name)
+    if starts_with(raw, b"\x1f\x8b") {
+        let d: std.compress.gzip.Decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: MAX_OUT })
+        let out: Vec<u8> = []
+        d.push_bounded(raw, std.u64.MAX, mut out) catch { e => fail Fault.Fail { msg: "gzip: ${std.text.show(e)}" } }
+        d.finish(mut out) catch { e => fail Fault.Fail { msg: "gzip: ${std.text.show(e)}" } }
+        return out
+    }
+    if starts_with(raw, b"\xfd\x37\x7a\x58\x5a\x00") {
+        return xz.decompress(raw, MAX_OUT) catch { e => fail Fault.Fail { msg: "xz: ${std.text.show(e)}" } }
+    }
+    if starts_with(raw, b"\x28\xb5\x2f\xfd") {
+        return std.compress.zstd.decompress(raw, MAX_OUT) catch { e => fail Fault.Fail { msg: "zstd: ${std.text.show(e)}" } }
+    }
+    if starts_with(raw, b"\x04\x22\x4d\x18") {
+        return lz4.decompress_frame(raw, MAX_OUT) catch { e => fail Fault.Fail { msg: "lz4: ${std.text.show(e)}" } }
+    }
+    if lower.ends_with(".br") {
+        return brotli.decompress(raw, MAX_OUT) catch { e => fail Fault.Fail { msg: "brotli: ${std.text.show(e)}" } }
+    }
+    if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") || starts_with(raw, b"BZh") {
+        fail Fault.Usage { msg: "bzip2 is not supported yet: $name" }
+    }
+    data.clone()
+}
+
+fn zip_options() -> zip.Options {
+    let o: zip.Options = zip.Options.default()
+    o.max_archive_bytes = 4_294_967_295u64
+    o.max_entry_bytes = 2_147_483_648u64
+    o.max_inflated_bytes = 8_589_934_592u64
+    o.max_inflate_bytes = 2_147_483_648u64
+    o
+}
+
+fn show_zip_err(e: zip.Error) -> str { std.text.show(e) }
+fn show_tar_err(e: tar.Error) -> str { std.text.show(e) }
+
+priv fn path_ok_and_strip(raw: str, strip: u64) -> str fails { Fault } {
+    if raw.len == 0u64 { return "" }
+    if raw.byte(0u64) == '/' { fail Fault.Fail { msg: "unsafe absolute path in archive: $raw" } }
+    if std.bytes.find_byte(raw, 0u64, raw.len, 0u8) < raw.len { fail Fault.Fail { msg: "NUL byte in archive path" } }
+    if std.bytes.find_byte(raw, 0u64, raw.len, '\\') < raw.len { fail Fault.Fail { msg: "backslash in archive path: $raw" } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let dropped: u64 = 0u64
+    let parts: Vec<str> = raw.split("/")
+    for part in parts {
+        if part.len == 0u64 || part == "." { continue }
+        if part == ".." { fail Fault.Fail { msg: "unsafe path in archive: $raw" } }
+        if dropped < strip {
+            dropped += 1u64
+            continue
+        }
+        if out.len() > 0u64 { out.push_byte('/') }
+        out.push_str(part)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+
+priv fn write_text(s: str) needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    std.sys.Stdio.write_out(b.view_of()) catch { std.sys.IoError { .. } => () }
+}
+
+priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { Fault } {
+    let slash: u64 = for i in 0..path.len { if path.byte(path.len - 1u64 - i) == '/' { break path.len - 1u64 - i } } else { path.len }
+    if slash == 0u64 { return }
+    if slash >= path.len { return }
+    let dir: str = path[0..slash].clone()
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+}
+
+priv fn dest_path(root: str, rel: str) -> str {
+    if rel.len == 0u64 { return root.clone() }
+    if root.len == 0u64 || root == "." { return rel.clone() }
+    std.path.join(root, rel)
+}
+
+priv fn exists_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn remove_existing(path: str, overwrite: bool, verbose: bool) needs { std.sys.Fs } fails { Fault } {
+    if !exists_quiet(path) { return }
+    if !overwrite {
+        fail Fault.Fail { msg: "exists: $path (use -o to overwrite)" }
+    }
+    std.sys.Fs.remove(path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+}
+
+priv fn write_file(path: str, bytes: [u8], mode: u32, overwrite: bool, verbose: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
+    if path.len == 0u64 { return }
+    remove_existing(path, overwrite, verbose)?
+    ensure_parent(path)?
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.CreateNew) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    let ok: bool = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.set_file_mode(fd, if mode == 0u32 { 420u32 } else { mode })?;
+        true
+    } catch { std.sys.IoError { kind, path } => {
+        std.sys.Fs.close_quiet(move fd)
+        fail Fault.Fail { msg: "$path: $kind" }
+    } }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => () }
+    if verbose { std.sys.Stdio.eprintln(path) }
+}
+
+priv fn make_dir(path: str) needs { std.sys.Fs } fails { Fault } {
+    if path.len == 0u64 { return }
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+}
+
+priv fn make_symlink(path: str, target: str, overwrite: bool, verbose: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if path.len == 0u64 { return }
+    remove_existing(path, overwrite, verbose)?
+    ensure_parent(path)?
+    std.sys.Fs.symlink(target, path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    if verbose { std.sys.Stdio.eprintln(path) }
+}
+
+priv fn member_selected(rel: str, members: [str]) -> bool {
+    if members.len == 0u64 { return true }
+    for m in members {
+        let mm: str = if m.ends_with("/") { m[0..m.len - 1u64].clone() } else { m.clone() }
+        if rel == mm || rel.starts_with("$mm/") { return true }
+    }
+    false
+}
+
+fn tar_opts() -> tar.Options {
+    let o: tar.Options = tar.Options.extract()
+    o.max_entry_bytes = 2_147_483_648u64
+    o.max_pax_bytes = 1_048_576u64
+    o.max_global_bytes = 1_048_576u64
+    o.max_longlink_bytes = 1_048_576u64
+    o
+}
+
+pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let raw: Vec<u8> = decompress_tar(data, archive_name)?
+    let r: tar.Reader = tar.Reader.with_options(tar_opts())
+    r.push(raw.view_of())
+    r.finish()
+    let header: Option<tar.Header> = Option.None
+    let content: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let step: tar.Step = try { r.next()? } catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
+        match step {
+            .Entry { header: h } => {
+                header = .Some(h)
+                content.clear()
+            },
+            .Data { at, len } => { content.push_bytes(r.buffer()[at..at + len]) },
+            .EntryEnd => {
+                let taken: Option<tar.Header> = std.mem.replace(mut header, Option.None)
+                let h: tar.Header = match taken { .Some(v) => v, .None => continue }
+                let rel: str = path_ok_and_strip(h.path, o.strip)?
+                if rel.len == 0u64 || !member_selected(rel, o.members.view_of()) { continue }
+                let dst: str = dest_path(o.directory, rel)
+                match h.kind {
+                    .Directory => make_dir(dst)?,
+                    .Regular => write_file(dst, content.view_of(), h.mode, o.overwrite, o.verbose)?,
+                    .Symlink => make_symlink(dst, h.link, o.overwrite, o.verbose)?,
+                    .Hardlink => {
+                        let target_rel: str = path_ok_and_strip(h.link, o.strip)?
+                        let target: str = dest_path(o.directory, target_rel)
+                        remove_existing(dst, o.overwrite, o.verbose)?
+                        ensure_parent(dst)?
+                        std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str(dst)) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+                        if o.verbose { std.sys.Stdio.eprintln(dst) }
+                    },
+                }
+            },
+            .End => break,
+            .NeedMore => fail Fault.Fail { msg: "tar: truncated archive" },
+        }
+    }
+}
+
+pub fn list_tar(data: Vec<u8>, archive_name: str, strip: u64, members: [str]) needs { std.sys.Stdio } fails { Fault } {
+    let raw: Vec<u8> = decompress_tar(data, archive_name)?
+    let r: tar.Reader = tar.Reader.with_options(tar_opts())
+    r.push(raw.view_of())
+    r.finish()
+    loop {
+        let step: tar.Step = try { r.next()? } catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
+        match step {
+            .Entry { header: h } => {
+                let rel: str = path_ok_and_strip(h.path, strip)?
+                if rel.len > 0u64 && member_selected(rel, members) { write_text("$rel\n") }
+            },
+            .End => break,
+            .NeedMore => fail Fault.Fail { msg: "tar: truncated archive" },
+            _ => (),
+        }
+    }
+}
+
+pub fn list_zip(data: Vec<u8>, strip: u64, members: [str]) needs { std.sys.Stdio } fails { Fault } {
+    let ar: zip.Archive = zip.Archive.from_bytes_with(data.view_of(), zip_options()) catch { e => fail Fault.Fail { msg: "zip: ${show_zip_err(e)}" } }
+    for e in ar.entries() {
+        let rel: str = path_ok_and_strip(e.path, strip)?
+        if rel.len > 0u64 && member_selected(rel, members) {
+            write_text("$rel\n")
+        }
+    }
+}
+
+pub fn test_zip(data: Vec<u8>, strip: u64, members: [str]) needs { std.sys.Stdio } fails { Fault } {
+    let ar: zip.Archive = zip.Archive.from_bytes_with(data.view_of(), zip_options()) catch { e => fail Fault.Fail { msg: "zip: ${show_zip_err(e)}" } }
+    let opts: zip.Options = zip_options()
+    for e in ar.entries() {
+        let rel: str = path_ok_and_strip(e.path, strip)?
+        if rel.len == 0u64 || !member_selected(rel, members) { continue }
+        if e.path.ends_with("/") || is_zip_dir(e.external_attrs) { continue }
+        let _ = ar.bytes(e.path, opts) catch { err => fail Fault.Fail { msg: "zip: ${e.path}: ${show_zip_err(err)}" } }
+    }
+    write_text("ok\n")
+}
+
+fn is_zip_dir(attrs: u32) -> bool {
+    ((attrs >> 16u32) & 61440u32) == 16384u32
+}
+
+fn is_zip_symlink(attrs: u32) -> bool {
+    ((attrs >> 16u32) & 61440u32) == 40960u32
+}
+
+pub fn extract_zip(data: Vec<u8>, o: ZipOpts) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let ar: zip.Archive = zip.Archive.from_bytes_with(data.view_of(), zip_options()) catch { e => fail Fault.Fail { msg: "zip: ${show_zip_err(e)}" } }
+    let opts: zip.Options = zip_options()
+    for e in ar.entries() {
+        let rel: str = path_ok_and_strip(e.path, o.strip)?
+        if rel.len == 0u64 || !member_selected(rel, o.members.view_of()) { continue }
+        let dst: str = dest_path(o.directory, rel)
+        let is_dir: bool = e.path.ends_with("/") || is_zip_dir(e.external_attrs)
+        if is_dir {
+            make_dir(dst)?
+            continue
+        }
+        let bytes: Vec<u8> = ar.bytes(e.path, opts) catch { err => fail Fault.Fail { msg: "zip: ${e.path}: ${show_zip_err(err)}" } }
+        if o.action is .Pipe {
+            std.sys.Stdio.write_out(bytes.view_of()) catch { std.sys.IoError { .. } => () }
+            continue
+        }
+        if o.action is .List {
+            let len: u64 = e.uncompressed_size
+            write_text("$len $rel\n")
+            continue
+        }
+        if is_zip_symlink(e.external_attrs) {
+            let target: str = std.text.from_utf8_lossy(bytes.view_of())
+            make_symlink(dst, target, o.overwrite, o.verbose)?
+        } else {
+            let mode: u32 = (e.external_attrs >> 16u32) & 4095u32
+            write_file(dst, bytes.view_of(), mode, o.overwrite, o.verbose)?
+        }
+    }
+}
+
+pub fn run_tar(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let o: TarOpts = parse_tar(args)?
+    let data: Vec<u8> = std.sys.Fs.read(o.archive) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    match o.mode {
+        .Some(.Extract) => extract_tar(data, o.archive, o)?,
+        .Some(.List) => list_tar(data, o.archive, o.strip, o.members.view_of())?,
+        .None => fail Fault.Usage { msg: "barchive: tar requires -x or -t" },
+    }
+}
+
+pub fn run_unzip(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let o: ZipOpts = parse_unzip(args)?
+    let data: Vec<u8> = std.sys.Fs.read(o.archive) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    if o.action is .Test { test_zip(data, o.strip, o.members.view_of())? }
+    else if o.action is .List { list_zip(data, o.strip, o.members.view_of())? }
+    else { extract_zip(data, o)? }
+}

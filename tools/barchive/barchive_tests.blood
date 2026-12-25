@@ -6,6 +6,20 @@ priv fn words(xs: [str]) -> Vec<str> {
     out
 }
 
+priv fn zip_symlink_entry(path: str, target: str) -> zip.Entry {
+    let data: Vec<u8> = std.bytes.of_str(target)
+    let raw: Vec<u8> = std.bytes.of_str(target)
+    zip.Entry {
+        path: path.clone(),
+        method: zip.Method.Stored,
+        crc32: std.hash.crc32(data.view_of()),
+        uncompressed_size: data.len(),
+        raw_compressed: raw,
+        version_made_by: 0u16,
+        external_attrs: 40960u32 << 16u32,
+    }
+}
+
 test "path sanitization rejects escapes and applies strip-components" {
     assert path_ok_and_strip("./a//b/./c.txt", 0u64)? == "a/b/c.txt"
     assert path_ok_and_strip("./a/b/c.txt", 1u64)? == "b/c.txt"
@@ -30,6 +44,8 @@ test "parse_tar handles clusters, -C and strip-components" {
     assert j is .Some(Fault.Usage { .. })
     let v: Option<str> = try { let _ = parse_tar(words(["--version"]))?; Option.None } catch { Fault.Help { msg } => Option.Some(msg), Fault.Usage { .. } => Option.None, Fault.Fail { .. } => Option.None }
     assert v is .Some(msg) && msg == "$VERSION\n"
+    let z: ZipCreateOpts = parse_zip_create(words(["-r", "-C", "src", "out.zip", "a", "b"]))?
+    assert z.recursive && z.directory == "src" && z.archive == "out.zip" && z.members.len() == 2u64
 }
 
 test "parse_unzip handles -d, -o/-n and actions" {
@@ -202,4 +218,104 @@ test "fuzz: tape-driven path sanitizer never returns an escaping path" (seed: u6
         checked += 1u64
     }
     assert checked == 8u64
+}
+
+test "tar extraction refuses entries through archive symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-tar-escape")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/outside")?
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.with_options(tar.Options { validate_paths: false })
+        let link_h: tar.Header = tar.Header.symlink("link", "../outside")
+        w.write_entry(link_h, b"", mut out)?
+        let file_h: tar.Header = tar.Header.file("link/escape.txt", 3u64)
+        w.write_entry(file_h, b"bad", mut out)?
+        w.finish(mut out)?
+        let gz: Vec<u8> = std.compress.gzip.compress(out.view_of())
+        let bad: Option<Fault> = try { extract_tar(gz, "evil.tar.gz", TarOpts { directory: "$root/out" })?; Option.None } catch { f => Option.Some(f) }
+        assert bad is .Some(Fault.Fail { .. })
+        assert !std.sys.Fs.exists("$root/outside/escape.txt")?
+        std.sys.Fs.make_dir_all("$root/out2")?
+        std.sys.Fs.symlink("../outside", "$root/out2/link")?
+        let plain: Vec<u8> = []
+        let w2: tar.Writer = tar.Writer.new()
+        let file_h2: tar.Header = tar.Header.file("link/escape.txt", 3u64)
+        w2.write_entry(file_h2, b"bad", mut plain)?
+        w2.finish(mut plain)?
+        let bad2: Option<Fault> = try { extract_tar(plain, "evil2.tar", TarOpts { directory: "$root/out2" })?; Option.None } catch { f => Option.Some(f) }
+        assert bad2 is .Some(Fault.Fail { .. })
+        assert !std.sys.Fs.exists("$root/outside/escape.txt")?
+    }
+}
+
+test "zip extraction refuses entries through archive symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-zip-escape")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/outside")?
+        let ar: zip.Archive = zip.Archive.new()
+        ar.put_entry(zip_symlink_entry("link", "../outside"))?
+        ar.put("link/escape.txt", b"bad", zip.Method.Stored)?
+        let data: Vec<u8> = zip.Archive.to_bytes(ar)
+        let bad: Option<Fault> = try { extract_zip(data, ZipOpts { directory: "$root/out" })?; Option.None } catch { f => Option.Some(f) }
+        assert bad is .Some(Fault.Fail { .. })
+        assert !std.sys.Fs.exists("$root/outside/escape.txt")?
+    }
+}
+
+test "zip creation archives files, directories and symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-zip-create")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let src: str = "$root/src"
+        std.sys.Fs.make_dir_all("$src/sub")?
+        std.sys.write_text("$src/a.txt", "hello")?
+        std.sys.write_text("$src/sub/b.txt", "world")?
+        std.sys.Fs.symlink("a.txt", "$src/link.txt")?
+        let o: ZipCreateOpts = ZipCreateOpts { archive: "$root/out.zip", directory: src.clone(), recursive: true, members: words(["a.txt", "sub", "link.txt"]) }
+        create_zip(o)?
+        let dst: str = "$root/dst"
+        extract_zip(std.sys.Fs.read("$root/out.zip")?, ZipOpts { directory: dst.clone() })?
+        assert std.sys.Fs.read_text("$dst/a.txt")? == "hello"
+        assert std.sys.Fs.read_text("$dst/sub/b.txt")? == "world"
+        assert std.sys.Fs.read_link("$dst/link.txt")? == "a.txt"
+    }
+}
+
+test "tar creation preserves mtimes and hardlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-tar-meta")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let src: str = "$root/src"
+        std.sys.Fs.make_dir_all("$src/dir")?
+        std.sys.write_text("$src/a.txt", "hello")?
+        std.sys.write_text("$src/dir/b.txt", "world")?
+        std.sys.Fs.link_os(std.path.OsPath.from_str("$src/a.txt"), std.path.OsPath.from_str("$src/hard.txt"))?
+        std.os.utimens("$src/a.txt", std.os.FileTimes {
+            access: std.os.Timespec { sec: 0i64, nsec: std.os.UTIME_OMIT },
+            modified: std.os.Timespec { sec: 1_600_000_123i64, nsec: 456_000i64 },
+        }, 0)?
+        std.os.utimens("$src/dir", std.os.FileTimes {
+            access: std.os.Timespec { sec: 0i64, nsec: std.os.UTIME_OMIT },
+            modified: std.os.Timespec { sec: 1_600_000_200i64, nsec: 0i64 },
+        }, 0)?
+        let o: TarOpts = TarOpts { mode: .Some(.Create), archive: "$root/out.tar", directory: src.clone(), members: words(["a.txt", "hard.txt", "dir"]) }
+        create_tar(o)?
+        let dst: str = "$root/dst"
+        extract_tar(std.sys.Fs.read("$root/out.tar")?, "out.tar", TarOpts { directory: dst.clone() })?
+        let st_a: std.sys.CStat = std.os.lstat("$dst/a.txt")?
+        let st_h: std.sys.CStat = std.os.lstat("$dst/hard.txt")?
+        let st_d: std.sys.CStat = std.os.lstat("$dst/dir")?
+        let mt_a: std.os.Timespec = std.sys.stat_mtime(st_a)
+        assert mt_a.sec == 1_600_000_123i64 && mt_a.nsec == 456_000i64
+        assert std.sys.stat_mtime(st_d).sec == 1_600_000_200i64
+        assert std.sys.stat_ino(st_a) == std.sys.stat_ino(st_h)
+        assert std.sys.stat_nlink(st_a) == 2u64
+        assert std.sys.Fs.read_text("$dst/hard.txt")? == "hello"
+    }
 }

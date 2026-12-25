@@ -1,6 +1,6 @@
 # barchive
 
-Pure-Blood `tar`/`unzip` replacement for extraction and listing.
+Pure-Blood `tar`/`zip`/`unzip` replacement for creation, extraction and listing.
 
 Run from the repository root:
 
@@ -8,19 +8,21 @@ Run from the repository root:
 blood build barchive.main -o barchive
 
 ./barchive tar -xf archive.tar.xz -C out --strip-components 1
-barchive tar -tf archive.tar.gz
-barchive unzip -d out archive.zip
-barchive unzip -l archive.zip
-barchive unzip -t archive.zip
+./barchive tar -tf archive.tar.gz
+./barchive unzip -d out archive.zip
+./barchive unzip -l archive.zip
+./barchive unzip -t archive.zip
+./barchive zip -r bundle.zip src/
+./barchive zip -r -C src bundle.zip .
 ```
 
-- Tar: create uncompressed, gzip, xz, zstd and lz4; extract/list uncompressed, gzip, xz, zstd, lz4 and `.br` Brotli. Creation rejects bzip2 and Brotli extensions instead of writing mislabeled data. Files, directories, symlinks, hardlinks and modes. xz uses liblzma with a pure-Blood fallback. No bzip2 yet.
-- Zip: extract, list, test (`-t`) and pipe (`-p`), stored and deflate, Unix modes/symlinks, overwrite (`-o`) / no-clobber (`-n`).
-- Path traversal (`..`, absolute paths, backslashes) is rejected.
+- Tar: create uncompressed, gzip, xz, zstd and lz4; extract/list uncompressed, gzip, xz, zstd, lz4 and `.br` Brotli. Creation rejects bzip2 and Brotli extensions instead of writing mislabeled data. Files, directories, symlinks, hardlinks and modes; creation records uid/gid/mtime and extraction restores file/symlink/directory mtimes. xz uses liblzma with a pure-Blood fallback. No bzip2 yet.
+- Zip: create recursively (`zip [-r] [-C DIR] ARCHIVE PATH...`), extract, list, test (`-t`) and pipe (`-p`), stored and deflate, Unix modes/symlinks, overwrite (`-o`) / no-clobber (`-n`).
+- Path traversal (`..`, absolute paths, backslashes) is rejected, and extraction refuses entries whose parent path is an existing or archive-created symlink.
 
 ## Shims
 
-`blood-tools` registers `tar` and `unzip` → `barchive`; the shim exports `BLOOD_SHIM_TOOL` so `barchive` knows which CLI to parse. Unsupported flags exit 2 so the shim falls back to the real tool.
+`blood-tools` registers `tar` and `unzip` → `barchive`; the shim exports `BLOOD_SHIM_TOOL` so `barchive` knows which CLI to parse (`zip` is also recognized when set). Unsupported flags exit 2 so the shim falls back to the real tool.
 
 ## Limits
 

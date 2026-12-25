@@ -4,7 +4,7 @@ Personal collection of pure-Blood CLI rewrites, as a single Blood workspace.
 
 | Tool | What it is |
 |---|---|
-| [`barchive`](tools/barchive/) | `tar`/`unzip` replacement for extraction, listing, and creation |
+| [`barchive`](tools/barchive/) | `tar`/`zip`/`unzip` replacement for creation, extraction, and listing |
 | [`bdirenv`](tools/bdirenv/) | Minimal direnv-style environment switcher for fish, bash, and zsh |
 | [`beza`](tools/beza/) | Small `eza`/`ls` replacement |
 | [`bfetch`](tools/bfetch/) | Small fastfetch-style system summary |

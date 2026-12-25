@@ -37,7 +37,7 @@ test "parse_unzip handles -d, -o/-n and actions" {
 }
 
 test "tar.gz extract round-trips files, directories, modes and symlinks" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-tar")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)
@@ -63,7 +63,7 @@ test "tar.gz extract round-trips files, directories, modes and symlinks" {
 }
 
 test "zip extract and list handle files and directories" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
         let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-zip")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root: str = std.r#test.TempDir.path(td)

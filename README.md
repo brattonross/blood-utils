@@ -12,7 +12,7 @@ barchive unzip -l archive.zip
 barchive unzip -t archive.zip
 ```
 
-- Tar: uncompressed, gzip, xz, zstd, lz4 and `.br` Brotli; files, directories, symlinks, hardlinks and modes. No bzip2 yet.
+- Tar: extract/list/create uncompressed, gzip, xz, zstd, lz4 and `.br` Brotli; files, directories, symlinks, hardlinks and modes. xz uses liblzma with a pure-Blood fallback. No bzip2 yet.
 - Zip: extract, list, test (`-t`) and pipe (`-p`), stored and deflate, Unix modes/symlinks, overwrite (`-o`) / no-clobber (`-n`).
 - Path traversal (`..`, absolute paths, backslashes) is rejected.
 
@@ -20,10 +20,13 @@ barchive unzip -t archive.zip
 
 `blood-tools` registers `tar` and `unzip` → `barchive`; the shim exports `BLOOD_SHIM_TOOL` so `barchive` knows which CLI to parse. Unsupported flags exit 2 so the shim falls back to the real tool.
 
-## Test
+## Test and benchmark
 
 ```sh
 blood check
 blood test
 blood test --fuzz 5s
+./bench.sh
 ```
+
+`bench.sh` verifies extracted-tree parity against system `tar`/`unzip` and requires barchive to be faster.

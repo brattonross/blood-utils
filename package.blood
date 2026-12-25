@@ -10,5 +10,8 @@ Package {
         Dep { name: "brotli", source: .Blood },
         Dep { name: "lz4", source: .Blood },
     ]
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["lzma_stream_buffer_decode"]
+        common: Link { libs: ["lzma"] }
+    }
 }

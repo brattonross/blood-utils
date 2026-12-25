@@ -1,0 +1,150 @@
+namespace bfetch
+
+pub const VERSION: str = "0.1.0"
+
+pub fn usage() -> str {
+    "bfetch $VERSION - concise system summary
+
+Usage: bfetch [options]
+
+Options:
+  --color=auto|always|never  Colorize output (default: auto)
+  --no-color                 Alias for --color=never
+  --no-logo                  Hide the ASCII logo
+  --plain                    No color and no logo; plain key: value lines
+  --json                     Print system info as JSON
+  -h, --help                 Show this help
+  -V, --version              Show version
+
+Environment: NO_COLOR disables color in auto mode.
+"
+}
+
+pub struct BadArg {
+    pub message: str
+}
+
+@derive(Copy)
+pub struct Options {
+    pub color: std.sys.ColorMode
+    pub logo: bool
+    pub plain: bool
+    pub json: bool
+    pub help: bool
+    pub version: bool
+}
+
+pub fn default_options() -> Options {
+    Options {
+        color: std.sys.ColorMode.Auto,
+        logo: true,
+        plain: false,
+        json: false,
+        help: false,
+        version: false,
+    }
+}
+
+priv fn parse_color(value: str) -> std.sys.ColorMode fails { BadArg } {
+    let parsed: std.sys.ColorMode = try {
+        std.sys.ColorMode.parse(value)?
+    } catch {
+        std.Malformed { .. } => fail BadArg { message: "invalid color mode: $value (expected auto, always, or never)" },
+    }
+    parsed
+}
+
+pub fn parse_args(args: [str]) -> Options fails { BadArg } {
+    let opts: Options = default_options()
+    let i: u64 = 0
+    while i < args.len() {
+        let a: str = args[i]
+        if a == "--help" || a == "-h" {
+            opts.help = true
+        } else if a == "--version" || a == "-V" {
+            opts.version = true
+        } else if a == "--json" {
+            opts.json = true
+        } else if a == "--plain" {
+            opts.plain = true
+        } else if a == "--no-logo" {
+            opts.logo = false
+        } else if a == "--logo" {
+            opts.logo = true
+        } else if a == "--no-color" {
+            opts.color = .Never
+        } else if a == "--color" {
+            i += 1
+            if i >= args.len() {
+                fail BadArg { message: "--color requires auto, always, or never" }
+            };
+            opts.color = parse_color(args[i])?
+        } else if a.starts_with("--color=") {
+            opts.color = parse_color(a[8..a.len()])?
+        } else {
+            fail BadArg { message: "unknown option: $a" }
+        };
+        i += 1
+    };
+    opts
+}
+
+priv fn env_opt(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var(name)
+}
+
+pub fn auto_color(mode: std.sys.ColorMode) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    color_enabled(
+        mode,
+        env_opt("NO_COLOR"),
+        env_opt("FORCE_COLOR"),
+        env_opt("CLICOLOR_FORCE"),
+        env_opt("CLICOLOR"),
+        env_opt("TERM"),
+        std.sys.Stdio.is_tty(1),
+    )
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    let opts: Options = try {
+        parse_args(args.view_of())?
+    } catch {
+        BadArg { message } => {
+            std.sys.Stdio.eprintln("bfetch: $message")
+            std.sys.Stdio.eprintln("Try 'bfetch --help' for usage.")
+            return 2
+        },
+    }
+    if opts.help {
+        return write_text(usage())
+    };
+    if opts.version {
+        return write_text("bfetch $VERSION\n")
+    };
+    let info: Info = collect()
+    let use_color: bool = if opts.json || opts.plain {
+        false
+    } else {
+        auto_color(opts.color)
+    }
+    let render_opts: RenderOptions = RenderOptions {
+        color: use_color,
+        logo: opts.logo && !opts.plain,
+        json: opts.json,
+    }
+    let text: str = render(info, render_opts)
+    write_text(text)
+}
+
+priv fn write_text(text: str) -> u8 needs { std.sys.Stdio } {
+    match (try std.sys.Stdio.write_out(std.bytes.of_str(text))) {
+        .Ok(_) => 0,
+        .Err(_) => 1,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run(std.os.args())
+    }
+}

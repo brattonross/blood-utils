@@ -1,0 +1,452 @@
+namespace bfetch
+
+priv fn sample() -> Info {
+    Info {
+        os: "Arch Linux",
+        host: "ness",
+        kernel: "6.8.0-test",
+        uptime_secs: 93784,
+        shell: "fish",
+        terminal: "ghostty",
+        cpu: "AMD Ryzen 7 3700X",
+        load: "0.52 0.61 0.55",
+        mem_used_kib: 6 * 1024 * 1024,
+        mem_total_kib: 16 * 1024 * 1024,
+        disk_used_kib: 120 * 1024 * 1024,
+        disk_total_kib: 512 * 1024 * 1024,
+        user: "ross",
+    }
+}
+
+priv fn empty_info() -> Info {
+    Info {
+        os: "",
+        host: "",
+        kernel: "",
+        uptime_secs: 0,
+        shell: "",
+        terminal: "",
+        cpu: "",
+        load: "",
+        mem_used_kib: 0,
+        mem_total_kib: 0,
+        disk_used_kib: 0,
+        disk_total_kib: 0,
+        user: "",
+    }
+}
+
+priv fn arg_error(args: [str]) -> str {
+    try {
+        let _ = parse_args(args)?
+        ""
+    } catch {
+        BadArg { message } => message,
+    }
+}
+
+test "basename strips directories and trailing slashes" {
+    assert basename("/usr/bin/fish") == "fish"
+    assert basename("fish") == "fish"
+    assert basename("/usr/bin/") == "bin"
+    assert basename("///") == ""
+    assert basename("/") == ""
+    assert basename("") == ""
+}
+
+test "whitespace_tokens splits on runs of whitespace" {
+    let tokens: Vec<str> = whitespace_tokens("  a\t b\nc  ")
+    assert tokens.len() == 3
+    assert tokens[0] == "a"
+    assert tokens[1] == "b"
+    assert tokens[2] == "c"
+    assert whitespace_tokens("   \t\n").len() == 0
+}
+
+test "os-release prefers PRETTY_NAME and unquotes" {
+    let text: str = "# comment\nNAME=\"Ubuntu\"\nVERSION=\"24.04.1 LTS (Noble Numbat)\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nID=ubuntu\n"
+    assert parse_os_release(text) == Option.Some("Ubuntu 24.04.1 LTS")
+}
+
+test "os-release falls back to NAME and VERSION" {
+    assert parse_os_release("NAME=Fedora\nVERSION=41\n") == Option.Some("Fedora 41")
+    assert parse_os_release("NAME='Alpine Linux'\n") == Option.Some("Alpine Linux")
+    assert parse_os_release("VERSION=\"1.0\"\n") == Option.Some("1.0")
+    assert parse_os_release("ID=arch\n") is Option.None
+    assert parse_os_release("") is Option.None
+}
+
+test "os-release unescapes double-quoted values" {
+    let text: str = "PRETTY_NAME=\"A \\\"quoted\\\" \\\\ path\"\n"
+    assert parse_os_release(text) == Option.Some("A \"quoted\" \\ path")
+}
+
+test "uptime parser takes whole seconds" {
+    assert parse_uptime_secs("93784.55 123456.78\n") == Option.Some(93784)
+    assert parse_uptime_secs("42") == Option.Some(42)
+    assert parse_uptime_secs(" 0.5 0.4") == Option.Some(0)
+    assert parse_uptime_secs("") is Option.None
+    assert parse_uptime_secs("abc 1") is Option.None
+    assert parse_uptime_secs(".5 1") is Option.None
+    assert parse_uptime_secs("99999999999999999999999999.0") is Option.None
+}
+
+test "meminfo parser uses MemAvailable" {
+    let text: str = "MemTotal:       16384000 kB\nMemFree:         1000000 kB\nMemAvailable:    8192000 kB\nBuffers:          100000 kB\nCached:          3000000 kB\n"
+    match parse_meminfo_kib(text) {
+        .Some(pair) => {
+            assert pair.0 == 8192000
+            assert pair.1 == 16384000
+        },
+        .None => assert false,
+    }
+}
+
+test "meminfo parser falls back to free+buffers+cached" {
+    let text: str = "MemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 50 kB\nCached: 250 kB\n"
+    match parse_meminfo_kib(text) {
+        .Some(pair) => {
+            assert pair.0 == 600
+            assert pair.1 == 1000
+        },
+        .None => assert false,
+    }
+}
+
+test "meminfo parser handles missing or zero totals" {
+    assert parse_meminfo_kib("") is Option.None
+    assert parse_meminfo_kib("MemTotal: 0 kB\n") is Option.None
+    match parse_meminfo_kib("MemTotal: 100 kB\nMemAvailable: 500 kB\n") {
+        .Some(pair) => assert pair.0 == 0,
+        .None => assert false,
+    }
+}
+
+test "cpuinfo parser reads model name and ARM fallbacks" {
+    let x86: str = "processor\t: 0\nmodel name\t: AMD Ryzen 7 3700X 8-Core Processor\ncpu MHz\t\t: 3600.000\n"
+    assert parse_cpu_model(x86) == Option.Some("AMD Ryzen 7 3700X 8-Core Processor")
+    let arm: str = "processor\t: 0\nBogoMIPS\t: 48.00\nProcessor\t: AArch64 Processor rev 4\n"
+    assert parse_cpu_model(arm) == Option.Some("AArch64 Processor rev 4")
+    let board: str = "Hardware\t: Raspberry Pi 4 Model B Rev 1.4\n"
+    assert parse_cpu_model(board) == Option.Some("Raspberry Pi 4 Model B Rev 1.4")
+    assert parse_cpu_model("") is Option.None
+}
+
+test "loadavg parser reads Linux and macOS forms" {
+    assert parse_loadavg("0.52 0.61 0.55 1/1234 5678\n") == Option.Some("0.52 0.61 0.55")
+    assert parse_loadavg("{ 1.23 4.56 7.89 }") == Option.Some("1.23 4.56 7.89")
+    assert parse_loadavg("1.0 2.0") is Option.None
+    assert parse_loadavg("a b c") is Option.None
+    assert parse_loadavg("") is Option.None
+}
+
+test "df parser reads used and total from the last row" {
+    let linux_df: str = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/nvme0n1p2   982343456 123456789 808000000      14% /\n"
+    match parse_df_kib(linux_df) {
+        .Some(pair) => {
+            assert pair.0 == 123456789
+            assert pair.1 == 982343456
+        },
+        .None => assert false,
+    }
+    let spaced: str = "Filesystem 1024-blocks Used Available Capacity Mounted on\nmy fs 1000 250 750 25% /Volumes/My Disk\n"
+    match parse_df_kib(spaced) {
+        .Some(pair) => {
+            assert pair.0 == 250
+            assert pair.1 == 1000
+        },
+        .None => assert false,
+    }
+}
+
+test "df parser rejects headers and garbage" {
+    assert parse_df_kib("Filesystem 1024-blocks Used Available Capacity Mounted on\n") is Option.None
+    assert parse_df_kib("") is Option.None
+    assert parse_df_kib("df: /: No such file or directory\n") is Option.None
+}
+
+test "boottime parser extracts the sec field" {
+    let text: str = "{ sec = 1700000000, usec = 123456 } Tue Nov 14 22:13:20 2023\n"
+    assert parse_boottime_secs(text) == Option.Some(1700000000)
+    assert parse_boottime_secs("kern.boottime: { sec = 42, usec = 0 }") == Option.Some(42)
+    assert parse_boottime_secs("sec = ") is Option.None
+    assert parse_boottime_secs("no field here") is Option.None
+    assert parse_boottime_secs("sec = 99999999999999999999999999") is Option.None
+}
+
+test "vm_stat parser sums active, wired and compressed pages" {
+    let text: str = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               100.\nPages active:                            1000.\nPages inactive:                          2000.\nPages wired down:                         500.\nPages occupied by compressor:             250.\n"
+    assert parse_vm_stat_kib(text) == Option.Some(28000)
+    let default_page: str = "Mach Virtual Memory Statistics:\nPages active: 10.\nPages wired down: 5.\nPages occupied by compressor: 1.\n"
+    assert parse_vm_stat_kib(default_page) == Option.Some(64)
+    assert parse_vm_stat_kib("") is Option.None
+    assert parse_vm_stat_kib("Pages active: 0.\n") is Option.None
+}
+
+test "device tree model strips trailing NULs" {
+    assert parse_device_model("Raspberry Pi 4 Model B\0\0\n") == Option.Some("Raspberry Pi 4 Model B")
+    assert parse_device_model("") is Option.None
+    assert parse_device_model("\0\n") is Option.None
+}
+
+test "duration formatting drops empty units" {
+    assert format_duration(0) == "0s"
+    assert format_duration(42) == "42s"
+    assert format_duration(60) == "1m"
+    assert format_duration(90) == "1m"
+    assert format_duration(3600) == "1h"
+    assert format_duration(3660) == "1h 1m"
+    assert format_duration(86400) == "1d"
+    assert format_duration(90000) == "1d 1h"
+    assert format_duration(93784) == "1d 2h 3m"
+}
+
+test "kib formatting picks binary units and rounds" {
+    assert format_kib(0) == "0 KiB"
+    assert format_kib(1023) == "1023 KiB"
+    assert format_kib(1024) == "1.0 MiB"
+    assert format_kib(1536) == "1.5 MiB"
+    assert format_kib(1024 + 51) == "1.0 MiB"
+    assert format_kib(1024 + 52) == "1.1 MiB"
+    assert format_kib(1024 * 1024) == "1.0 GiB"
+    assert format_kib(10 * 1024 * 1024 + 512 * 1024) == "10.5 GiB"
+    assert format_kib(1024 * 1024 * 1024) == "1.0 TiB"
+    assert format_kib(std.u64.MAX) == "17179869184.0 TiB"
+}
+
+test "percent formatting rounds and clamps" {
+    assert format_percent(0, 100) == "0%"
+    assert format_percent(50, 100) == "50%"
+    assert format_percent(1, 3) == "33%"
+    assert format_percent(2, 3) == "67%"
+    assert format_percent(150, 100) == "100%"
+    assert format_percent(50, 0) == "0%"
+    assert format_percent(1, 1000) == "0%"
+    assert format_percent(999, 1000) == "100%"
+}
+
+test "memory formatting joins used, total and percent" {
+    assert format_memory(2 * 1024 * 1024, 4 * 1024 * 1024) == "2.0 GiB / 4.0 GiB (50%)"
+    assert format_memory(0, 1024) == "0 KiB / 1.0 MiB (0%)"
+}
+
+test "pad_right pads short keys" {
+    assert pad_right("OS", 8) == "OS      "
+    assert pad_right("Terminal", 8) == "Terminal"
+    assert pad_right("X", 0) == "X"
+}
+
+test "json_escape escapes quotes, slashes and controls" {
+    assert json_escape("a\"b\\c") == "a\\\"b\\\\c"
+    assert json_escape("line\nbreak\tand\rreturn") == "line\\nbreak\\tand\\rreturn"
+    assert json_escape("\x01\x1f") == "\\u0001\\u001f"
+    assert json_escape("\x08\x0c") == "\\b\\f"
+    assert json_escape("héllo λ") == "héllo λ"
+}
+
+test "display_rows orders fields and omits empty ones" {
+    let rows: Vec<(str, str)> = display_rows(sample())
+    assert rows.len() == 11
+    assert rows[0].0 == "OS"
+    assert rows[1].0 == "Host"
+    assert rows[2].0 == "Kernel"
+    assert rows[3].0 == "Uptime"
+    assert rows[4].0 == "Shell"
+    assert rows[5].0 == "Terminal"
+    assert rows[6].0 == "CPU"
+    assert rows[7].0 == "Load"
+    assert rows[8].0 == "Memory"
+    assert rows[9].0 == "Disk"
+    assert rows[10].0 == "User"
+    assert rows[3].1 == "1d 2h 3m"
+    assert rows[8].1 == "6.0 GiB / 16.0 GiB (38%)"
+    assert display_rows(empty_info()).len() == 0
+}
+
+test "plain rendering is aligned key value lines" {
+    let opts: RenderOptions = RenderOptions { color: false, logo: false, json: false }
+    let out: str = render(sample(), opts)
+    let expected: str = "OS      : Arch Linux\nHost    : ness\nKernel  : 6.8.0-test\nUptime  : 1d 2h 3m\nShell   : fish\nTerminal: ghostty\nCPU     : AMD Ryzen 7 3700X\nLoad    : 0.52 0.61 0.55\nMemory  : 6.0 GiB / 16.0 GiB (38%)\nDisk    : 120.0 GiB / 512.0 GiB (23%)\nUser    : ross\n"
+    assert out == expected
+    assert !out.contains("\x1b[")
+    assert empty_info_plain() == ""
+}
+
+priv fn empty_info_plain() -> str {
+    let opts: RenderOptions = RenderOptions { color: false, logo: false, json: false }
+    render(empty_info(), opts)
+}
+
+test "colored rendering puts logo beside info" {
+    let out: str = render_pretty(sample(), RenderOptions { color: true, logo: true, json: false })
+    assert out.starts_with("\x1b[38;5;51m _")
+    assert out.contains("\x1b[38;5;27m|_.__/")
+    assert out.contains("\x1b[1;36mOS      \x1b[0m: Arch Linux")
+    assert out.contains("\x1b[1;36mTerminal\x1b[0m: ghostty")
+    assert out.contains("\n                             \x1b[1;36mTerminal")
+    assert out.ends_with("\x1b[1;36mUser    \x1b[0m: ross\n")
+    let no_logo: str = render_pretty(sample(), RenderOptions { color: true, logo: false, json: false })
+    assert no_logo.starts_with("\x1b[1;36mOS")
+    assert !no_logo.contains("38;5;51")
+    let uncolored_logo: str = render_pretty(sample(), RenderOptions { color: false, logo: true, json: false })
+    assert uncolored_logo.starts_with(" _")
+    assert !uncolored_logo.contains("\x1b[")
+    assert uncolored_logo.contains("  OS      : Arch Linux")
+}
+
+test "render respects logo and json options" {
+    let opts: RenderOptions = RenderOptions { color: false, logo: true, json: false }
+    let out: str = render(sample(), opts)
+    assert out.starts_with(" _")
+    assert out.contains("  OS      : Arch Linux")
+    let json_opts: RenderOptions = RenderOptions { color: true, logo: true, json: true }
+    let json_out: str = render(sample(), json_opts)
+    assert json_out.starts_with("{\n")
+    assert !json_out.contains("\x1b[")
+    assert !json_out.contains(" _")
+}
+
+test "json rendering includes typed fields" {
+    let out: str = render_json(sample())
+    assert out.contains("  \"os\": \"Arch Linux\",\n")
+    assert out.contains("  \"host\": \"ness\",\n")
+    assert out.contains("  \"kernel\": \"6.8.0-test\",\n")
+    assert out.contains("  \"uptime_seconds\": 93784,\n")
+    assert out.contains("  \"uptime\": \"1d 2h 3m\",\n")
+    assert out.contains("  \"shell\": \"fish\",\n")
+    assert out.contains("  \"terminal\": \"ghostty\",\n")
+    assert out.contains("  \"cpu\": \"AMD Ryzen 7 3700X\",\n")
+    assert out.contains("  \"load\": \"0.52 0.61 0.55\",\n")
+    assert out.contains("  \"memory_used_kib\": 6291456,\n")
+    assert out.contains("  \"memory_total_kib\": 16777216,\n")
+    assert out.contains("  \"disk_used_kib\": 125829120,\n")
+    assert out.contains("  \"disk_total_kib\": 536870912,\n")
+    assert out.contains("  \"user\": \"ross\"\n}\n")
+    let info: Info = sample()
+    info.os = "A \"B\"\nC"
+    let weird: str = render_json(info)
+    assert weird.contains("\"os\": \"A \\\"B\\\"\\nC\"")
+}
+
+test "color_enabled honors mode and environment" {
+    let none: Option<str> = Option.None
+    assert !color_enabled(std.sys.ColorMode.Never, none, none, none, none, none, true)
+    assert color_enabled(std.sys.ColorMode.Always, Option.Some("1"), none, none, none, none, false)
+    assert color_enabled(std.sys.ColorMode.Auto, none, none, none, none, none, true)
+    assert !color_enabled(std.sys.ColorMode.Auto, none, none, none, none, none, false)
+    assert !color_enabled(std.sys.ColorMode.Auto, Option.Some("1"), none, none, none, none, true)
+    assert color_enabled(std.sys.ColorMode.Auto, Option.Some(""), none, none, none, none, true)
+    assert color_enabled(std.sys.ColorMode.Auto, none, Option.Some("1"), none, none, none, false)
+    assert !color_enabled(std.sys.ColorMode.Auto, none, Option.Some("0"), none, none, none, false)
+    assert color_enabled(std.sys.ColorMode.Auto, none, none, Option.Some("yes"), none, none, false)
+    assert !color_enabled(std.sys.ColorMode.Auto, none, none, none, Option.Some("0"), none, true)
+    assert !color_enabled(std.sys.ColorMode.Auto, none, none, none, none, Option.Some("dumb"), true)
+}
+
+test "parse_args defaults and flags" {
+    let base: Options = parse_args([])?
+    assert base.color == std.sys.ColorMode.Auto
+    assert base.logo
+    assert !base.plain && !base.json && !base.help && !base.version
+    let opts: Options = parse_args(["--json", "--plain", "--no-logo", "--no-color"])?
+    assert opts.json && opts.plain && !opts.logo
+    assert opts.color == std.sys.ColorMode.Never
+    assert parse_args(["--color=always"])?.color == std.sys.ColorMode.Always
+    assert parse_args(["--color", "never"])?.color == std.sys.ColorMode.Never
+    assert parse_args(["--color", "auto"])?.color == std.sys.ColorMode.Auto
+    let relogo: Options = parse_args(["--no-logo", "--logo"])?
+    assert relogo.logo
+    assert parse_args(["-h"])?.help && parse_args(["--help"])?.help
+    assert parse_args(["-V"])?.version && parse_args(["--version"])?.version
+}
+
+test "parse_args reports bad input" {
+    assert arg_error(["bogus"]) == "unknown option: bogus"
+    assert arg_error(["--nope"]) == "unknown option: --nope"
+    assert arg_error(["--color"]) == "--color requires auto, always, or never"
+    assert arg_error(["--color=neon"]) == "invalid color mode: neon (expected auto, always, or never)"
+    assert arg_error(["--color", "Auto"]) == "invalid color mode: Auto (expected auto, always, or never)"
+    assert arg_error(["--color="]) == "invalid color mode:  (expected auto, always, or never)"
+}
+
+test "usage and version are populated" {
+    assert VERSION == "0.1.0"
+    let text: str = usage()
+    assert text.starts_with("bfetch 0.1.0 - concise system summary")
+    assert text.contains("--color=auto|always|never")
+    assert text.contains("--json")
+    assert text.contains("NO_COLOR")
+}
+
+test "formatters survive arbitrary values" (seed: u64) {
+    let x: u64 = seed + 0x9e3779b97f4a7c15
+    for _ in 0..200 {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        let kib_text: str = format_kib(x)
+        assert kib_text.ends_with("KiB") || kib_text.ends_with("MiB") || kib_text.ends_with("GiB") || kib_text.ends_with("TiB")
+        assert format_duration(x).len() > 0
+        let used: u64 = x % 1000000
+        let total: u64 = x % 7 + 1
+        assert format_percent(used, total).ends_with("%")
+        assert format_memory(used, total).contains(" / ")
+    }
+}
+
+test "parsers tolerate arbitrary text" (seed: u64) {
+    let x: u64 = seed * 7919 + 104729
+    for _ in 0..100 {
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        for i in 0..32 {
+            let v: u64 = (x >> ((i % 8) * 8)) & 0x7f
+            b.push_byte(v.to_u8())
+        };
+        let raw: str = b.to_str() ?? ""
+        let _ = parse_os_release(raw)
+        let _ = parse_uptime_secs(raw)
+        let _ = parse_meminfo_kib(raw)
+        let _ = parse_cpu_model(raw)
+        let _ = parse_loadavg(raw)
+        let _ = parse_df_kib(raw)
+        let _ = parse_boottime_secs(raw)
+        let _ = parse_vm_stat_kib(raw)
+        let _ = parse_device_model(raw)
+        let _ = basename(raw)
+        let _ = whitespace_tokens(raw)
+        let escaped: str = json_escape(raw)
+        for i in 0..escaped.len() {
+            assert escaped.byte(i) >= 0x20
+        }
+    }
+}
+
+test "fuzz: tape-driven parsers and formatters never trap" (seed: u64, mut t: std.Tape) {
+    let alphabet: str = "abcXYZ012=/ :,.\n\t-_\"'\\%"
+    for _ in 0..6u64 {
+        let n: u64 = t.pick(64u64)
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+        for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+        let raw: str = std.text.from_utf8_lossy(b.view_of())
+        let _ = parse_os_release(raw)
+        let _ = parse_uptime_secs(raw)
+        let _ = parse_meminfo_kib(raw)
+        let _ = parse_cpu_model(raw)
+        let _ = parse_loadavg(raw)
+        let _ = parse_df_kib(raw)
+        let _ = parse_boottime_secs(raw)
+        let _ = parse_vm_stat_kib(raw)
+        let _ = parse_device_model(raw)
+        let _ = basename(raw)
+        let _ = whitespace_tokens(raw)
+        let e: str = json_escape(raw)
+        assert e.len() >= raw.len()
+        let x: u64 = t.draw<u64>()
+        assert format_kib(x).len() > 0u64
+        assert format_duration(x).len() > 0u64
+        assert format_memory(x, x / 2u64 + 1u64).contains(" / ")
+    }
+}

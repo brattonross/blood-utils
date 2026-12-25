@@ -1,0 +1,305 @@
+namespace bfetch
+
+priv const KIB_PER_GIB: u64 = 1024 * 1024
+priv const KIB_PER_TIB: u64 = 1024 * 1024 * 1024
+
+@derive(Copy)
+pub struct RenderOptions {
+    pub color: bool
+    pub logo: bool
+    pub json: bool
+}
+
+pub fn color_enabled(
+    mode: std.sys.ColorMode,
+    no_color: Option<str>,
+    force_color: Option<str>,
+    clicolor_force: Option<str>,
+    clicolor: Option<str>,
+    term: Option<str>,
+    tty: bool,
+) -> bool {
+    match mode {
+        std.sys.ColorMode.Never => false,
+        std.sys.ColorMode.Always => true,
+        std.sys.ColorMode.Auto => {
+            if no_color is .Some(value) && value.len() > 0 {
+                return false
+            };
+            if force_color is .Some(value) && value.len() > 0 && value != "0" {
+                return true
+            };
+            if clicolor_force is .Some(value) && value.len() > 0 && value != "0" {
+                return true
+            };
+            if clicolor is .Some(value) && value == "0" {
+                return false
+            };
+            if term is .Some(value) && value == "dumb" {
+                return false
+            };
+            tty
+        },
+    }
+}
+
+pub fn format_duration(secs: u64) -> str {
+    let days: u64 = secs / 86400
+    let hours: u64 = (secs % 86400) / 3600
+    let mins: u64 = (secs % 3600) / 60
+    let parts: Vec<str> = Vec.new()
+    if days > 0 {
+        parts.push("${days}d")
+    };
+    if hours > 0 {
+        parts.push("${hours}h")
+    };
+    if mins > 0 {
+        parts.push("${mins}m")
+    };
+    if parts.len() == 0 {
+        if secs > 0 {
+            parts.push("${secs}s")
+        } else {
+            parts.push("0s")
+        }
+    };
+    std.text.join(parts, " ")
+}
+
+priv fn format_tenths(value: u64, unit: u64, suffix: str) -> str {
+    let whole: u64 = value / unit
+    let rem: u64 = value % unit
+    let tenths: u64 = (rem * 10 + unit / 2) / unit
+    if tenths >= 10 {
+        whole += 1
+    };
+    let frac: u64 = if tenths >= 10 { 0 } else { tenths }
+    "${whole}.${frac} $suffix"
+}
+
+pub fn format_kib(kib: u64) -> str {
+    if kib >= KIB_PER_TIB {
+        return format_tenths(kib, KIB_PER_TIB, "TiB")
+    };
+    if kib >= KIB_PER_GIB {
+        return format_tenths(kib, KIB_PER_GIB, "GiB")
+    };
+    if kib >= 1024 {
+        return format_tenths(kib, 1024, "MiB")
+    };
+    "${kib} KiB"
+}
+
+pub fn format_percent(used: u64, total: u64) -> str {
+    if total == 0 || used == 0 {
+        return "0%"
+    };
+    if used >= total {
+        return "100%"
+    };
+    let pct: u64 = ((used.to_f64() * 100.0) / total.to_f64() + 0.5).to_u64()
+    if pct > 100 {
+        return "100%"
+    };
+    "${pct}%"
+}
+
+pub fn format_memory(used: u64, total: u64) -> str {
+    "${format_kib(used)} / ${format_kib(total)} (${format_percent(used, total)})"
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    };
+    "$s${std.text.repeat(" ", width - s.len())}"
+}
+
+pub fn logo_lines() -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    lines.push(" _     __    _       _")
+    lines.push("| |__ / _|  | |_ ___| |__")
+    lines.push("| '_ \\ |_   | __/ _ \\ '_ \\")
+    lines.push("| |_) |  |  | ||  __/ | | |")
+    lines.push("|_.__/|_|   \\__\\___|_| |_|")
+    lines
+}
+
+pub fn logo_width(lines: [str]) -> u64 {
+    let width: u64 = 0
+    for line in lines {
+        if line.len() > width {
+            width = line.len()
+        }
+    };
+    width
+}
+
+pub fn display_rows(info: Info) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = Vec.new()
+    if info.os.len() > 0 {
+        rows.push(("OS", info.os.clone()))
+    };
+    if info.host.len() > 0 {
+        rows.push(("Host", info.host.clone()))
+    };
+    if info.kernel.len() > 0 {
+        rows.push(("Kernel", info.kernel.clone()))
+    };
+    if info.uptime_secs > 0 {
+        rows.push(("Uptime", format_duration(info.uptime_secs)))
+    };
+    if info.shell.len() > 0 {
+        rows.push(("Shell", info.shell.clone()))
+    };
+    if info.terminal.len() > 0 {
+        rows.push(("Terminal", info.terminal.clone()))
+    };
+    if info.cpu.len() > 0 {
+        rows.push(("CPU", info.cpu.clone()))
+    };
+    if info.load.len() > 0 {
+        rows.push(("Load", info.load.clone()))
+    };
+    if info.mem_total_kib > 0 {
+        rows.push(("Memory", format_memory(info.mem_used_kib, info.mem_total_kib)))
+    };
+    if info.disk_total_kib > 0 {
+        rows.push(("Disk", format_memory(info.disk_used_kib, info.disk_total_kib)))
+    };
+    if info.user.len() > 0 {
+        rows.push(("User", info.user.clone()))
+    };
+    rows
+}
+
+pub fn render_pretty(info: Info, opts: RenderOptions) -> str {
+    let color: bool = opts.color
+    let logo: bool = opts.logo
+    let rows: Vec<(str, str)> = display_rows(info)
+    let key_width: u64 = 0
+    for i in 0..rows.len() {
+        let key: str = rows[i].0.clone()
+        if key.len() > key_width {
+            key_width = key.len()
+        }
+    };
+    let info_lines: Vec<str> = Vec.new()
+    for i in 0..rows.len() {
+        let key: str = rows[i].0.clone()
+        let value: str = rows[i].1.clone()
+        let padded: str = pad_right(key, key_width)
+        if color {
+            info_lines.push("\x1b[1;36m$padded\x1b[0m: $value")
+        } else {
+            info_lines.push("$padded: $value")
+        }
+    };
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if !logo {
+        for i in 0..info_lines.len() {
+            let line: str = info_lines[i].clone()
+            out.push_str(line)
+            out.push_byte('\n')
+        };
+        return out.to_str() ?? ""
+    };
+    let art: Vec<str> = logo_lines()
+    let width: u64 = logo_width(art)
+    let total: u64 = if info_lines.len() > art.len() { info_lines.len() } else { art.len() }
+    let codes: Vec<u64> = Vec.new()
+    codes.push(51)
+    codes.push(45)
+    codes.push(39)
+    codes.push(33)
+    codes.push(27)
+    for i in 0..total {
+        let has_right: bool = i < info_lines.len()
+        if i < art.len() {
+            let a: str = art[i].clone()
+            let pad: u64 = if width > a.len() { width - a.len() } else { 0 }
+            if color {
+                let code: u64 = codes[i]
+                out.push_str("\x1b[38;5;${code}m")
+                out.push_str(a)
+                out.push_str("\x1b[0m")
+            } else {
+                out.push_str(a)
+            };
+            if has_right {
+                if pad > 0 {
+                    out.push_str(std.text.repeat(" ", pad))
+                };
+                out.push_str("  ")
+            }
+        } else if has_right {
+            out.push_str(std.text.repeat(" ", width + 2))
+        };
+        if has_right {
+            let line: str = info_lines[i].clone()
+            out.push_str(line)
+        };
+        out.push_byte('\n')
+    };
+    out.to_str() ?? ""
+}
+
+pub fn json_escape(s: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c == '"' {
+            b.push_str("\\\"")
+        } else if c == '\\' {
+            b.push_str("\\\\")
+        } else if c == '\n' {
+            b.push_str("\\n")
+        } else if c == '\r' {
+            b.push_str("\\r")
+        } else if c == '\t' {
+            b.push_str("\\t")
+        } else if c == 0x08 {
+            b.push_str("\\b")
+        } else if c == 0x0c {
+            b.push_str("\\f")
+        } else if c < 0x20 {
+            b.push_str("\\u00")
+            let hi: u8 = c >> 4
+            let lo: u8 = c & 0x0f
+            b.push_byte(if hi < 10 { 48 + hi } else { 87 + hi })
+            b.push_byte(if lo < 10 { 48 + lo } else { 87 + lo })
+        } else {
+            b.push_byte(c)
+        }
+    };
+    b.to_str() ?? ""
+}
+
+pub fn render_json(info: Info) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\n")
+    b.push_str("  \"os\": \"${json_escape(info.os)}\",\n")
+    b.push_str("  \"host\": \"${json_escape(info.host)}\",\n")
+    b.push_str("  \"kernel\": \"${json_escape(info.kernel)}\",\n")
+    b.push_str("  \"uptime_seconds\": ${info.uptime_secs},\n")
+    b.push_str("  \"uptime\": \"${format_duration(info.uptime_secs)}\",\n")
+    b.push_str("  \"shell\": \"${json_escape(info.shell)}\",\n")
+    b.push_str("  \"terminal\": \"${json_escape(info.terminal)}\",\n")
+    b.push_str("  \"cpu\": \"${json_escape(info.cpu)}\",\n")
+    b.push_str("  \"load\": \"${json_escape(info.load)}\",\n")
+    b.push_str("  \"memory_used_kib\": ${info.mem_used_kib},\n")
+    b.push_str("  \"memory_total_kib\": ${info.mem_total_kib},\n")
+    b.push_str("  \"disk_used_kib\": ${info.disk_used_kib},\n")
+    b.push_str("  \"disk_total_kib\": ${info.disk_total_kib},\n")
+    b.push_str("  \"user\": \"${json_escape(info.user)}\"\n")
+    b.push_str("}\n")
+    b.to_str() ?? ""
+}
+
+pub fn render(info: Info, opts: RenderOptions) -> str {
+    if opts.json {
+        return render_json(info)
+    };
+    render_pretty(info, opts)
+}

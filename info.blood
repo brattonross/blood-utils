@@ -1,0 +1,17 @@
+namespace bfetch
+
+pub struct Info {
+    pub os: str
+    pub host: str
+    pub kernel: str
+    pub uptime_secs: u64
+    pub shell: str
+    pub terminal: str
+    pub cpu: str
+    pub load: str
+    pub mem_used_kib: u64
+    pub mem_total_kib: u64
+    pub disk_used_kib: u64
+    pub disk_total_kib: u64
+    pub user: str
+}

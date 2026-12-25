@@ -22,7 +22,7 @@ blood load .
 blood test tools/<tool>
 blood check tools/<tool>
 blood lint tools/<tool>
-blood build tools/<tool>/<tool>.main -o <tool>
+blood build <tool>.main -o <tool>
 ```
 
-`transfusion` builds `tf`: `blood build tools/transfusion/transfusion.main -o tf`.
+`transfusion` builds `tf`: `blood build transfusion.main -o tf`.

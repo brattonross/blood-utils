@@ -102,10 +102,24 @@ priv fn exclude_patterns() -> Vec<str> needs { std.sys.Env } {
     out
 }
 
+priv fn pattern_has_wildcard(pattern: str) -> bool {
+    let i: u64 = 0u64
+    while i < pattern.len() {
+        let b: u8 = pattern.byte(i)
+        if b == 42u8 || b == 63u8 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
 priv fn is_excluded(path: str, patterns: [str]) -> bool {
     if path.contains("\n") || path.contains("\r") { return true }
     for pat in patterns {
-        if glob_match(pat, path) { return true }
+        if pattern_has_wildcard(pat) {
+            if glob_match(pat, path) { return true }
+        } else if path == pat {
+            return true
+        }
     }
     false
 }

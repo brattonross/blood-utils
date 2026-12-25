@@ -41,9 +41,12 @@ priv fn run_query(keywords: Vec<str>, all: bool, score: bool, visit: bool, exclu
                     let patterns: Vec<str> = exclude_patterns()
                     let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
                     let picked: MatchEntry = pick_best(entries.view_of(), keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of(), query_exclude)?
-                    let chosen: Vec<str> = Vec.with_capacity(1u64)
-                    chosen.push(picked.path.clone())
-                    run_add_locked(chosen.view_of(), Option.None, now, db_path.clone())?
+                    let cwd: str = current_cwd()?
+                    let dirty: bool = apply_add_path(mut entries, picked.path, 1.0, now, cwd, patterns.view_of(), resolve_symlinks)?
+                    if dirty {
+                        let aged: Vec<Entry> = age_entries(move entries, maxage()?)
+                        save_db(db_path.clone(), aged)?
+                    }
                     Result.Ok { value: picked }
                 } catch {
                     f => Result.Err { error: f }
@@ -65,6 +68,40 @@ priv fn run_query(keywords: Vec<str>, all: bool, score: bool, visit: bool, exclu
     print_match(picked, score)?
 }
 
+priv fn apply_add_path(mut entries: Vec<Entry>, input: str, by: f64, now: u64, cwd: str, patterns: [str], resolve_symlinks: bool) -> bool needs { std.sys.Fs } fails { Fault } {
+    let lexical: str = resolve_lexical(cwd, input)
+    let final_path: str = if resolve_symlinks {
+        try {
+            std.sys.Fs.resolve(lexical)?
+        } catch {
+            std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+        }
+    } else {
+        lexical
+    }
+    if is_excluded(final_path, patterns) {
+        if remove_entry(mut entries, final_path) { return true }
+        return false
+    }
+    if !path_is_dir(final_path, false) {
+        fail Fault.NotDir { path: final_path }
+    }
+    let found: Option<u64> = find_entry(entries.view_of(), final_path)
+    match found {
+        Option.Some { value: idx } => {
+            let new_rank: f64 = entries[idx].rank + by
+            entries[idx].rank = std.f64.max(new_rank, 0.0)
+            entries[idx].last_accessed = now
+            true
+        },
+        Option.None => {
+            let rank: f64 = std.f64.max(by, 0.0)
+            entries.push(Entry { path: final_path, rank, last_accessed: now })
+            true
+        },
+    }
+}
+
 priv fn run_add_locked(paths: [str], score_opt: Option<f64>, now: u64, db_path: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
     let by: f64 = match score_opt {
         Option.Some { value } => value,
@@ -77,36 +114,8 @@ priv fn run_add_locked(paths: [str], score_opt: Option<f64>, now: u64, db_path: 
     let cwd: str = current_cwd()?
     let dirty: bool = false
     for input in paths {
-        let lexical: str = resolve_lexical(cwd, input)
-        let final_path: str = if resolve_symlinks {
-            try {
-                std.sys.Fs.resolve(lexical)?
-            } catch {
-                std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
-            }
-        } else {
-            lexical
-        }
-        if is_excluded(final_path, patterns.view_of()) {
-            if remove_entry(mut entries, final_path) { dirty = true }
-            continue
-        }
-        if !path_is_dir(final_path, false) {
-            fail Fault.NotDir { path: final_path }
-        }
-        let found: Option<u64> = find_entry(entries.view_of(), final_path)
-        match found {
-            Option.Some { value: idx } => {
-                let new_rank: f64 = entries[idx].rank + by
-                entries[idx].rank = std.f64.max(new_rank, 0.0)
-                entries[idx].last_accessed = now
-                dirty = true
-            },
-            Option.None => {
-                let rank: f64 = std.f64.max(by, 0.0)
-                entries.push(Entry { path: final_path, rank, last_accessed: now })
-                dirty = true
-            },
+        if apply_add_path(mut entries, input, by, now, cwd, patterns.view_of(), resolve_symlinks)? {
+            dirty = true
         }
     }
     if dirty {

@@ -49,7 +49,7 @@ tf doctor [--repair]
 tf init [--hook pwd|prompt|none] bash|fish|zsh
 ```
 
-Relative `--base-dir` and `--exclude` paths are resolved against the current directory. When scores tie, matches are ordered deterministically by the later database entry. `--visit` records the selected directory as accessed; the shell jump wrapper uses it automatically.
+Relative `--base-dir` and `--exclude` paths are resolved against the current directory. When scores tie, matches are ordered deterministically by the later database entry. `--visit` records the selected directory as accessed; the shell jump wrapper uses it automatically. Manual directory changes are recorded asynchronously by the shell hooks.
 
 ## Maintenance
 
@@ -81,7 +81,7 @@ Measured 2026-12-25 on an AMD Ryzen 7 3700X (Linux 7.3.10, Blood 0.0.22): 10 pai
 
 | Workload | Baseline | `tf` | Speedup |
 |---|---:|---:|---:|
-| `query --all keyword` | 11.43 ms | **6.18 ms** | **1.85x** (1.79–1.94) |
-| `query --all keyword --score` | 11.14 ms | **6.43 ms** | **1.74x** (1.63–1.77) |
-| existing directories (200 entries) | 1.626 ms | **1.469 ms** | **1.13x** (0.99–1.18), inconclusive |
-| `add` (20k-entry database) | 1.364 ms | **1.057 ms** | **1.29x** (1.22–1.42) |
+| `query --all keyword` | 10.66 ms | **6.44 ms** | **1.66x** (1.63–1.70) |
+| `query --all keyword --score` | 11.05 ms | **6.39 ms** | **1.73x** (1.68–1.75) |
+| existing directories (200 entries) | 1.331 ms | **0.970 ms** | **1.36x** (1.32–1.43) |
+| `add` (20k-entry database) | 1.222 ms | **0.942 ms** | **1.29x** (1.27–1.32) |

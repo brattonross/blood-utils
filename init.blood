@@ -25,7 +25,8 @@ end
         return $retval
     end
     if test -z "$fish_private_mode"
-        command tf add -- $PWD
+        command tf add -- $PWD &
+        disown $last_pid 2>/dev/null
     end
     return $retval
 end
@@ -38,7 +39,8 @@ end
         return $retval
     end
     if test -z "$fish_private_mode"
-        command tf add -- $PWD
+        command tf add -- $PWD &
+        disown $last_pid 2>/dev/null
     end
     return $retval
 end
@@ -150,7 +152,8 @@ priv fn render_bash(hook: str) -> str {
     local pwd="${PWD}"
     if [[ "$pwd" != "${__transfusion_last_pwd:-}" ]]; then
         __transfusion_last_pwd="$pwd"
-        command tf add -- "$pwd"
+        command tf add -- "$pwd" &
+        disown $! 2>/dev/null || true
     fi
     return "$retval"
 }
@@ -254,7 +257,7 @@ priv fn render_zsh(hook: str) -> str {
         return "$retval"
     fi
     local pwd="${PWD}"
-    command tf add -- "$pwd"
+    command tf add -- "$pwd" &!
     return "$retval"
 }
 

@@ -312,9 +312,18 @@ fi
 cd "$START"
 tf anything
 cd "$OTHER"
+set -l tries 0
+while test $tries -lt 500
+    if test -f "$LOG"
+        and grep -q -- "add -- $OTHER" "$LOG"
+        break
+    end
+    sleep 0.01
+    set tries (math $tries + 1)
+end
 "#
         let cmd: std.sys.Command = std.sys.command(env_path)
-        std.sys.arg(mut cmd, "PATH=$bin")
+        std.sys.arg(mut cmd, "PATH=$bin:/usr/bin:/bin")
         std.sys.arg(mut cmd, "HOME=$home")
         std.sys.arg(mut cmd, "LOG=$log")
         std.sys.arg(mut cmd, "INIT=$init_path")
@@ -366,7 +375,7 @@ printf '%s\n' "$*" >> "$LOG"
         harden_write_script("$bin/tf", fake_tf)?
         std.sys.Fs.write(init_path.clone(), std.bytes.of_str(render_bash("pwd")))?
         let cmd: std.sys.Command = std.sys.command(env_path)
-        std.sys.arg(mut cmd, "PATH=$bin")
+        std.sys.arg(mut cmd, "PATH=$bin:/usr/bin:/bin")
         std.sys.arg(mut cmd, "HOME=$home")
         std.sys.arg(mut cmd, "LOG=$log")
         std.sys.arg(mut cmd, "INIT=$init_path")
@@ -378,6 +387,12 @@ __transfusion_hook
 rc=$?
 __transfusion_hook
 builtin printf 'rc=%s\n' "$rc" >> "$LOG"
+for ((i = 0; i < 200; i++)); do
+    if grep -q '^add -- ' "$LOG" 2>/dev/null && grep -q '^rc=1$' "$LOG" 2>/dev/null; then
+        break
+    fi
+    sleep 0.01
+done
 "#
         std.sys.arg(mut cmd, bash_script)
         let out: std.sys.Output = std.sys.Process.run_status(cmd)?

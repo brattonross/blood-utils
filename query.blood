@@ -233,18 +233,18 @@ priv fn pick_best(entries: [Entry], keywords: [str], all: bool, base_dir: Option
         if is_excluded(p, patterns) { continue }
         if !match_keywords_prepared(p, lower_kw.view_of(), kw_ascii) { continue }
         if has_base && !path_within_base(p, base) { continue }
-        if !all && !path_is_dir(p, resolve_symlinks) { continue }
         let sc: f64 = score_of(entries[idx].rank, entries[idx].last_accessed, now)
+        let can_win: bool = found is Option.None || sc > best_score || (sc == best_score && idx > best_idx)
+        if !can_win { continue }
+        if !all && !path_is_dir(p, resolve_symlinks) { continue }
         if excludes_path(p, exclude) {
             saw_candidate = true
             continue
         }
         saw_candidate = true
-        if found is Option.None || sc > best_score || (sc == best_score && idx > best_idx) {
-            found = Option.Some { value: MatchEntry { path: entries[idx].path.clone(), score: sc } }
-            best_score = sc
-            best_idx = idx
-        }
+        found = Option.Some { value: MatchEntry { path: entries[idx].path.clone(), score: sc } }
+        best_score = sc
+        best_idx = idx
     }
     match found {
         Option.Some { value } => value,

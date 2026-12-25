@@ -1,0 +1,65 @@
+namespace barchive
+
+pub shareable extern service XzSys {
+    priv fn lzma_stream_buffer_decode(
+        mut memlimit: u64, flags: u32, allocator: u64,
+        @ptr input: [u8], mut in_pos: u64, in_size: u64,
+        @ptr mut output: [u8], mut out_pos: u64, out_size: u64,
+    ) -> i32 = "lzma_stream_buffer_decode";
+}
+
+fn xz_vli(b: [u8], start: u64, end: u64) -> Option<(u64, u64)> {
+    let v: u64 = 0u64
+    let at: u64 = start
+    let shift: u64 = 0u64
+    while at < end && shift <= 56u64 {
+        let c: u8 = b[at]
+        at += 1u64
+        v |= (c & 127u8).to_u64() << shift
+        if (c & 128u8) == 0u8 { return .Some((v, at)) }
+        shift += 7u64
+    }
+    Option.None
+}
+
+fn xz_uncompressed_size(input: [u8]) -> Option<u64> {
+    let n: u64 = input.len()
+    if n < 12u64 { return Option.None }
+    if input[n - 2u64] != 'Y' || input[n - 1u64] != 'Z' { return Option.None }
+    let backward: u64 = std.bytes.load_u32_le(input, n - 8u64).to_u64()
+    let index_size: u64 = (backward + 1u64) * 4u64
+    if index_size + 12u64 > n { return Option.None }
+    let idx_start: u64 = n - 12u64 - index_size
+    let idx_end: u64 = n - 12u64
+    if input[idx_start] != 0u8 { return Option.None }
+    let first: Option<(u64, u64)> = xz_vli(input, idx_start + 1u64, idx_end)
+    let (count, at0): (u64, u64) = match first { .Some(v) => v, .None => return Option.None }
+    let at: u64 = at0
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        let pair1: Option<(u64, u64)> = xz_vli(input, at, idx_end)
+        let (_, at1): (u64, u64) = match pair1 { .Some(v) => v, .None => return Option.None }
+        let pair2: Option<(u64, u64)> = xz_vli(input, at1, idx_end)
+        let (usize, at2): (u64, u64) = match pair2 { .Some(v) => v, .None => return Option.None }
+        if usize > std.u64.MAX - total { return Option.None }
+        total += usize
+        at = at2
+        i += 1u64
+    }
+    .Some(total)
+}
+
+pub fn decompress_xz(input: [u8], max_out: u64) -> Option<Vec<u8>> needs { XzSys } {
+    let cap_opt: Option<u64> = xz_uncompressed_size(input)
+    let total: u64 = match cap_opt {
+        .Some(v) => if v == 0u64 || v > max_out { return Option.None } else { v },
+        .None => return Option.None,
+    }
+    let out: Vec<u8> = std.Vec.filled<u8>(total, 0u8)
+    let memlimit: u64 = std.u64.MAX
+    let in_pos: u64 = 0u64
+    let out_pos: u64 = 0u64
+    let rc: i32 = XzSys.lzma_stream_buffer_decode(mut memlimit, 0u32, 0u64, input, mut in_pos, input.len(), mut out, mut out_pos, total)
+    if rc == 0i32 && out_pos == total { .Some(out) } else { Option.None }
+}

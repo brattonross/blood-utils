@@ -1,0 +1,108 @@
+namespace barchive
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "path sanitization rejects escapes and applies strip-components" {
+    assert path_ok_and_strip("./a//b/./c.txt", 0u64)? == "a/b/c.txt"
+    assert path_ok_and_strip("./a/b/c.txt", 1u64)? == "b/c.txt"
+    assert path_ok_and_strip("a/b/c.txt", 3u64)? == ""
+    let bad1: Option<Fault> = try { let _ = path_ok_and_strip("../evil", 0u64)?; Option.None } catch { f => Option.Some(f) }
+    assert bad1 is .Some(Fault.Fail { .. })
+    let bad2: Option<Fault> = try { let _ = path_ok_and_strip("/etc/passwd", 0u64)?; Option.None } catch { f => Option.Some(f) }
+    assert bad2 is .Some(Fault.Fail { .. })
+    let bad3: Option<Fault> = try { let _ = path_ok_and_strip("a\\b", 0u64)?; Option.None } catch { f => Option.Some(f) }
+    assert bad3 is .Some(Fault.Fail { .. })
+}
+
+test "parse_tar handles clusters, -C and strip-components" {
+    let o: TarOpts = parse_tar(words(["-xvf", "a.tar.gz", "-C", "/tmp/out", "--strip-components=2", "pkg/foo"]))?
+    assert o.mode is .Some(.Extract) && o.archive == "a.tar.gz" && o.directory == "/tmp/out" && o.strip == 2u64 && o.verbose
+    assert o.members.len() == 1u64 && o.members[0] == "pkg/foo"
+    let o2: TarOpts = parse_tar(words(["-tf", "a.tar"]))?
+    assert o2.mode is .Some(.List) && o2.members.len() == 0u64
+}
+
+test "parse_unzip handles -d, -o/-n and actions" {
+    let o: ZipOpts = parse_unzip(words(["-o", "-d", "out", "a.zip", "one", "two"]))?
+    assert o.action is .Extract && o.directory == "out" && o.overwrite && o.archive == "a.zip"
+    assert o.members.len() == 2u64 && o.members[0] == "one" && o.members[1] == "two"
+    let l: ZipOpts = parse_unzip(words(["-lq", "a.zip"]))?
+    assert l.action is .List
+    let t: ZipOpts = parse_unzip(words(["a.zip", "-t"]))?
+    assert t.action is .Test
+}
+
+test "tar.gz extract round-trips files, directories, modes and symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-tar")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        let hf: tar.Header = tar.Header.file("a.txt", 5u64)
+        hf.mode = 493u32
+        w.write_entry(hf, b"hello", mut out)?
+        w.write_entry(tar.Header.dir("sub"), b"", mut out)?
+        w.write_entry(tar.Header.file("sub/b.txt", 5u64), b"world", mut out)?
+        w.write_entry(tar.Header.symlink("link", "a.txt"), b"", mut out)?
+        w.finish(mut out)?
+        let gz: Vec<u8> = std.compress.gzip.compress(out.view_of())
+        let dst: str = "$root/out"
+        let o: TarOpts = TarOpts { directory: dst.clone() }
+        extract_tar(gz, "a.tar.gz", o)?
+        assert std.sys.Fs.read_text("$dst/a.txt")? == "hello"
+        assert std.sys.Fs.read_text("$dst/sub/b.txt")? == "world"
+        assert std.sys.Fs.read_link("$dst/link")? == "a.txt"
+        let st: std.sys.CStat = std.os.lstat("$dst/a.txt")?
+        assert (std.sys.stat_mode(st) & 511u16) == 493u16
+    }
+}
+
+test "zip extract and list handle files and directories" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-zip")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let ar: zip.Archive = zip.Archive.new()
+        ar.put("dir/", b"", zip.Method.Stored)?
+        ar.put("dir/a.txt", b"hello", zip.Method.Stored)?
+        ar.put("b.txt", b"world", zip.Method.Stored)?
+        let data: Vec<u8> = zip.Archive.to_bytes(ar)
+        let dst: str = "$root/zipout"
+        let o: ZipOpts = ZipOpts { directory: dst.clone() }
+        extract_zip(data.clone(), o)?
+        assert std.sys.Fs.read_text("$dst/dir/a.txt")? == "hello"
+        assert std.sys.Fs.read_text("$dst/b.txt")? == "world"
+        std.sys.Stdio.Capture.clear_stdout()
+        list_zip(data, 0u64, Vec.new<str>().view_of())?
+        let listed: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert listed == "dir\ndir/a.txt\nb.txt\n"
+    }
+}
+
+test "fuzz: tape-driven path sanitizer never returns an escaping path" (seed: u64, mut t: std.Tape) {
+    let alphabet: str = "abcXYZ012/.\u{5c}_-"
+    for _ in 0..8u64 {
+        let n: u64 = t.pick(24u64)
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+        for _ in 0..n {
+            let k: u64 = t.pick(alphabet.len())
+            let ch: u8 = alphabet.byte(k)
+            b.push_byte(ch)
+        }
+        let raw: str = std.text.from_utf8_lossy(b.view_of())
+        let strip: u64 = t.pick(4u64)
+        let ok: Option<str> = try { Option.Some(path_ok_and_strip(raw, strip)?) } catch { Fault.Fail { .. } => Option.None, Fault.Usage { .. } => Option.None }
+        if ok is .Some(rel) {
+            assert !rel.starts_with("/")
+            assert !rel.contains("\\")
+            for part in rel.split("/") {
+                assert part != "." && part != ".."
+            }
+        }
+    }
+}

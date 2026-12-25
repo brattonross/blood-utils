@@ -1,0 +1,17 @@
+Package {
+    name: "barchive"
+    version: "0.1.0"
+    src: "."
+    entry: "barchive.main"
+    deps: [
+        Dep { name: "tar", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "xz", source: .Blood },
+        Dep { name: "brotli", source: .Blood },
+        Dep { name: "lz4", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["lzma_stream_buffer_decode"]
+        common: Link { libs: ["lzma"] }
+    }
+}

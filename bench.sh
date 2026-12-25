@@ -6,7 +6,7 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 BLOOD=${BLOOD:-blood}
-EZA=${EZA:-eza}
+EZA=${EZA:-/usr/bin/eza}
 RUNS=${RUNS:-21}
 WARMUP=${WARMUP:-3}
 WORK=${WORK:-${TMPDIR:-/tmp}/beza-bench.$$}

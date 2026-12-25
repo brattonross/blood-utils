@@ -1,0 +1,40 @@
+namespace grepcompat
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "translate maps GNU grep flags to bgrep flags" {
+    let a: Vec<str> = translate(words(["-i", "-E", "-r", "needle", "src"]))
+    assert a.len() == 3u64 && a[0] == "-i" && a[1] == "needle" && a[2] == "src"
+    let b: Vec<str> = translate(words(["-rlE", "needle", "src"]))
+    assert b.len() == 3u64 && b[0] == "-l" && b[1] == "needle" && b[2] == "src"
+    let c: Vec<str> = translate(words(["-R", "-s", "-h", "-L", "-z", "-Z", "pat"]))
+    assert c.contains("-L") && c.contains("--no-messages") && c.contains("-I")
+    assert c.contains("--files-without-match") && c.contains("--null-data") && c.contains("-0")
+    let d: Vec<str> = translate(words(["--colour=auto", "--extended-regexp", "x"]))
+    assert d.len() == 2u64 && d[0] == "--color=auto" && d[1] == "x"
+    let e: Vec<str> = translate(words(["-m", "2", "-e", "pat", "--", "-file"]))
+    assert e.len() == 6u64 && e[0] == "-m" && e[1] == "2" && e[2] == "-e" && e[3] == "pat" && e[5] == "-file"
+    let f: Vec<str> = translate(words(["-ePAT", "src"]))
+    assert f.len() == 3u64 && f[0] == "-e" && f[1] == "PAT" && f[2] == "src"
+}
+
+test "fuzz: tape-driven flag streams translate without trapping" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 16] = [
+        "-E", "-G", "-r", "-R", "-s", "-h", "-L", "-z", "-Z", "-i", "-F", "-q",
+        "--extended-regexp", "--colour=auto", "--", "-e",
+    ]
+    let n: u64 = t.pick(16u64)
+    let args: Vec<str> = Vec.with_capacity(n)
+    for _ in 0..n {
+        args.push(pool[t.pick(pool.len())].clone())
+    }
+    let out: Vec<str> = translate(args.view_of())
+    assert out.len() <= args.len() + 4u64
+    for a in out {
+        assert a.len() > 0u64 || args.len() > 0u64
+    }
+}

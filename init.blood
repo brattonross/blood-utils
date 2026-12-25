@@ -1,11 +1,7 @@
 namespace transfusion
 
 priv fn render_fish(hook: str) -> str {
-    let script: str = r#"function __transfusion_pwd
-    builtin pwd -L
-end
-
-if ! builtin functions --query __transfusion_cd_internal
+    let script: str = r#"if ! builtin functions --query __transfusion_cd_internal
     if status list-files functions/cd.fish &>/dev/null
         status get-file functions/cd.fish | string replace --regex -- '^function cd\s' 'function __transfusion_cd_internal ' | source
     else
@@ -25,8 +21,11 @@ end
     if hook == "pwd" {
         script.push(r#"function __transfusion_hook --on-variable PWD
     set -l retval $status
+    if set -q __transfusion_skip_hook
+        return $retval
+    end
     if test -z "$fish_private_mode"
-        command tf add -- (__transfusion_pwd)
+        command tf add -- $PWD
     end
     return $retval
 end
@@ -35,8 +34,11 @@ end
     } else if hook == "prompt" {
         script.push(r#"function __transfusion_hook --on-event fish_prompt
     set -l retval $status
+    if set -q __transfusion_skip_hook
+        return $retval
+    end
     if test -z "$fish_private_mode"
-        command tf add -- (__transfusion_pwd)
+        command tf add -- $PWD
     end
     return $retval
 end
@@ -54,8 +56,12 @@ end
     else if test $argc -eq 2 -a $argv[1] = --
         __transfusion_cd -- $argv[2]
     else
-        set -l result (command tf query --exclude (__transfusion_pwd) -- $argv)
+        set -l result (command tf query --exclude $PWD --visit -- $argv)
+        and set -g __transfusion_skip_hook 1
         and __transfusion_cd $result
+        set -l code $status
+        set -e __transfusion_skip_hook
+        return $code
     end
 end
 
@@ -85,7 +91,7 @@ function __transfusion_z_complete
                 return
             case query
                 if string match -q -- '-*' "$cur"
-                    printf '%s\n' --all --interactive --list --score --exclude --base-dir --help --version
+                    printf '%s\n' --all --score --visit --exclude --base-dir --help --version
                 end
                 return
             case add
@@ -114,15 +120,6 @@ function __transfusion_z_complete
     end
     if test (builtin count $tokens) -le 2 -a (builtin count $curr_tokens) -eq 1
         complete --do-complete "'' "(builtin commandline --cut-at-cursor --current-token) | string match --regex -- '.*/$'
-    else if test (builtin count $tokens) -eq (builtin count $curr_tokens)
-        set -l query $tokens[2..-1]
-        set -l result (command tf query --exclude (__transfusion_pwd) --interactive -- $query 2>/dev/null)
-        if test $status -eq 0
-            builtin commandline --replace -- "$tokens[1] "(string escape -- $result)
-            builtin commandline --function repaint execute
-        else
-            builtin commandline --function repaint
-        end
     end
 end
 function tf
@@ -142,11 +139,7 @@ complete --command tf --no-files --arguments '(__transfusion_z_complete)'
 }
 
 priv fn render_bash(hook: str) -> str {
-    let script: str = r#"__transfusion_pwd() {
-    builtin pwd -L
-}
-
-__transfusion_cd() {
+    let script: str = r#"__transfusion_cd() {
     builtin cd "$@" || return
 }
 
@@ -179,7 +172,10 @@ fi
         __transfusion_cd "$2"
     else
         local result
-        result="$(command tf query --exclude "$(__transfusion_pwd)" -- "$@")" && __transfusion_cd "$result"
+        result="$(command tf query --exclude "$PWD" --visit -- "$@")" && {
+            __transfusion_cd "$result" || return
+            __transfusion_last_pwd="$PWD"
+        }
     fi
 }
 
@@ -196,7 +192,6 @@ tf() {
 
 __transfusion_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local start=1
     if [[ "$COMP_CWORD" -eq 1 && "$cur" == -* ]]; then
         COMPREPLY=( $(compgen -W "--help --version" -- "$cur") )
         return
@@ -228,29 +223,16 @@ __transfusion_complete() {
             ;;
         query)
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--all --interactive --list --score --exclude --base-dir --help --version" -- "$cur") )
+                COMPREPLY=( $(compgen -W "--all --score --visit --exclude --base-dir --help --version" -- "$cur") )
                 return
             fi
-            start=2
             ;;
         -h|--help|-V|--version)
             COMPREPLY=()
             return
             ;;
     esac
-    local -a query=()
-    local i
-    for ((i = start; i < COMP_CWORD; i++)); do
-        query+=("${COMP_WORDS[i]}")
-    done
-    if [[ -n "$cur" ]]; then
-        query+=("$cur")
-    fi
-    local result
-    result="$(command tf query --exclude "$PWD" --interactive -- "${query[@]}" 2>/dev/null)"
-    if [[ -n "$result" ]]; then
-        COMPREPLY=("$result")
-    fi
+    COMPREPLY=( $(compgen -d -- "$cur") )
 }
 
 complete -F __transfusion_complete tf
@@ -260,11 +242,7 @@ complete -F __transfusion_complete tf
 }
 
 priv fn render_zsh(hook: str) -> str {
-    let script: str = r#"__transfusion_pwd() {
-    builtin pwd -L
-}
-
-__transfusion_cd() {
+    let script: str = r#"__transfusion_cd() {
     builtin cd "$@" || return
 }
 
@@ -272,6 +250,9 @@ __transfusion_cd() {
     if hook == "pwd" || hook == "prompt" {
         script.push(r#"__transfusion_hook() {
     local retval="$?"
+    if (( ${+__transfusion_skip_hook} )); then
+        return "$retval"
+    fi
     local pwd="${PWD}"
     command tf add -- "$pwd"
     return "$retval"
@@ -293,7 +274,13 @@ add-zsh-hook chpwd __transfusion_hook
         __transfusion_cd "$2"
     else
         local result
-        result="$(command tf query --exclude "$(__transfusion_pwd)" -- "$@")" && __transfusion_cd "$result"
+        result="$(command tf query --exclude "$PWD" --visit -- "$@")" && {
+            __transfusion_skip_hook=1
+            __transfusion_cd "$result"
+            local code=$?
+            unset __transfusion_skip_hook
+            return $code
+        }
     fi
 }
 
@@ -310,7 +297,6 @@ tf() {
 
 __transfusion_complete() {
     local cur="${words[CURRENT]}"
-    local start=2
     if [[ "$CURRENT" -eq 2 && "$cur" == -* ]]; then
         compadd -- --help --version
         return
@@ -340,28 +326,15 @@ __transfusion_complete() {
             ;;
         query)
             if [[ "$cur" == -* ]]; then
-                compadd -- --all --interactive --list --score --exclude --base-dir --help --version
+                compadd -- --all --score --visit --exclude --base-dir --help --version
                 return
             fi
-            start=3
             ;;
         -h|--help|-V|--version)
             return
             ;;
     esac
-    local -a query=()
-    local i
-    for ((i = start; i < CURRENT; i++)); do
-        query+=("${words[i]}")
-    done
-    if [[ -n "$cur" ]]; then
-        query+=("$cur")
-    fi
-    local result
-    result="$(command tf query --exclude "$PWD" --interactive -- "${query[@]}" 2>/dev/null)"
-    if [[ -n "$result" ]]; then
-        compadd -- "$result"
-    fi
+    _files -/
 }
 
 if (( $+functions[compdef] )); then

@@ -208,59 +208,6 @@ priv fn match_keywords(path: str, keywords: [str]) -> bool {
     match_keywords_prepared(path, lower.view_of(), all_ascii(keywords))
 }
 
-priv fn compute_sorted(entries: [Entry], now: u64) -> Vec<Scored> {
-    let scores: Vec<Scored> = Vec.with_capacity(entries.len())
-    let i: u64 = 0u64
-    while i < entries.len() {
-        scores.push(Scored { score: score_of(entries[i].rank, entries[i].last_accessed, now), idx: i })
-        i = i + 1u64
-    }
-    scores.sort_by(|a: Scored, b: Scored| -> std.Ordering {
-        if a.score < b.score {
-            std.Ordering.Less
-        } else if a.score > b.score {
-            std.Ordering.Greater
-        } else if a.idx < b.idx {
-            std.Ordering.Less
-        } else if a.idx > b.idx {
-            std.Ordering.Greater
-        } else {
-            std.Ordering.Equal
-        }
-    })
-    scores
-}
-
-priv fn collect_matches(entries: Vec<Entry>, keywords: [str], all: bool, base_dir: Option<str>, now: u64, resolve_symlinks: bool, patterns: [str]) -> Vec<MatchEntry> needs { std.sys.Fs } {
-    let out: Vec<MatchEntry> = Vec.new()
-    let scores: Vec<Scored> = compute_sorted(entries.view_of(), now)
-    let lower_kw: Vec<str> = lower_keywords(keywords)
-    let kw_ascii: bool = all_ascii(keywords)
-    let base: str = ""
-    let has_base: bool = false
-    match base_dir {
-        Option.Some { value } => {
-            base = value
-            has_base = true
-        },
-        Option.None => (),
-    }
-    let k: u64 = scores.len()
-    let pos: u64 = 0u64
-    while pos < k {
-        let sc: Scored = scores[k - 1u64 - pos]
-        pos = pos + 1u64
-        let p: view str = entries[sc.idx].path
-        if is_excluded(p, patterns) { continue }
-        if !match_keywords_prepared(p, lower_kw.view_of(), kw_ascii) { continue }
-        if has_base && !path_within_base(p, base) { continue }
-        let exists_ok: bool = if all { true } else { path_is_dir(p, resolve_symlinks) }
-        if !exists_ok { continue }
-        out.push(MatchEntry { path: entries[sc.idx].path.clone(), score: sc.score })
-    }
-    out
-}
-
 priv fn pick_best(entries: [Entry], keywords: [str], all: bool, base_dir: Option<str>, now: u64, resolve_symlinks: bool, patterns: [str], exclude: Option<str>) -> MatchEntry needs { std.sys.Fs } fails { Fault } {
     let lower_kw: Vec<str> = lower_keywords(keywords)
     let kw_ascii: bool = all_ascii(keywords)

@@ -72,18 +72,12 @@ BASE_ENV="env $BASELINE_DATA_ENV=$OUT/data HOME=$OUT/home"
 TF_ENV="env TF_DATA_DIR=$OUT/data HOME=$OUT/home"
 BASE_REAL="env $BASELINE_DATA_ENV=$OUT/real-data HOME=$OUT/home"
 TF_REAL="env TF_DATA_DIR=$OUT/real-data HOME=$OUT/home"
-run_pair "query --all --list" \
-    "$BASE_ENV $BASELINE_BIN query --all --list" \
-    "$TF_ENV $TF_BIN query --all --list"
-run_pair "query --all --list --score" \
-    "$BASE_ENV $BASELINE_BIN query --all --list --score" \
-    "$TF_ENV $TF_BIN query --all --list --score"
 run_pair "query --all keyword" \
     "$BASE_ENV $BASELINE_BIN query --all personal dir" \
     "$TF_ENV $TF_BIN query --all personal dir"
-run_pair "query --all missing" \
-    "$BASE_ENV $BASELINE_BIN query --all --list thiswillnotmatch" \
-    "$TF_ENV $TF_BIN query --all --list thiswillnotmatch"
+run_pair "query --all keyword --score" \
+    "$BASE_ENV $BASELINE_BIN query --all --score personal dir" \
+    "$TF_ENV $TF_BIN query --all --score personal dir"
 run_pair "query existing directories (200 entries)" \
     "$BASE_REAL $BASELINE_BIN query real dir" \
     "$TF_REAL $TF_BIN query real dir"

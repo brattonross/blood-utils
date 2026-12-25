@@ -4,7 +4,7 @@ const MAIN_HELP: str = "tf - remember and jump between directories\n\nUsage: tf 
 
 const ADD_HELP: str = "tf-add - record a directory or increase its weight\n\nUsage: tf add [OPTIONS] <PATHS>...\n\nArguments:\n  <PATHS>...  directories to record\n\nOptions:\n  -s, --score <SCORE>  weight added to each directory\n  -h, --help           print this help\n  -V, --version        print the version\n"
 
-const QUERY_HELP: str = "tf-query - rank matching directories\n\nUsage: tf query [OPTIONS] [KEYWORDS]...\n\nArguments:\n  [KEYWORDS]...  words that narrow the match\n\nOptions:\n  -a, --all              include directories that no longer exist\n  -i, --interactive      choose with an external picker\n  -l, --list             print every match\n  -s, --score            include the score column\n      --exclude <path>   omit this path from results\n      --base-dir <path>  restrict results to this tree\n  -h, --help             print this help\n  -V, --version          print the version\n"
+const QUERY_HELP: str = "tf-query - rank matching directories\n\nUsage: tf query [OPTIONS] [KEYWORDS]...\n\nArguments:\n  [KEYWORDS]...  words that narrow the match\n\nOptions:\n  -a, --all              include directories that no longer exist\n  -s, --score            include the score column\n      --visit            record the selected directory as accessed\n      --exclude <path>   omit this path from results\n      --base-dir <path>  restrict results to this tree\n  -h, --help             print this help\n  -V, --version          print the version\n"
 
 const REMOVE_HELP: str = "tf-remove - forget directories\n\nUsage: tf remove [PATHS]...\n\nArguments:\n  [PATHS]...  directories to forget\n\nOptions:\n  -h, --help     print this help\n  -V, --version  print the version\n"
 
@@ -109,9 +109,8 @@ priv fn parse_add(args: Vec<str>) -> Command fails { Fault } {
 priv fn parse_query(args: Vec<str>) -> Command fails { Fault } {
     let keywords: Vec<str> = Vec.new()
     let all: bool = false
-    let interactive: bool = false
-    let list: bool = false
     let score: bool = false
+    let visit: bool = false
     let exclude: Option<str> = Option.None
     let base_dir: Option<str> = Option.None
     let after_dash: bool = false
@@ -133,16 +132,12 @@ priv fn parse_query(args: Vec<str>) -> Command fails { Fault } {
             all = true
             continue
         }
-        if !after_dash && a == "--interactive" {
-            interactive = true
-            continue
-        }
-        if !after_dash && a == "--list" {
-            list = true
-            continue
-        }
         if !after_dash && a == "--score" {
             score = true
+            continue
+        }
+        if !after_dash && a == "--visit" {
+            visit = true
             continue
         }
         if !after_dash && (a == "--exclude" || a == "--base-dir") {
@@ -169,10 +164,6 @@ priv fn parse_query(args: Vec<str>) -> Command fails { Fault } {
                 let flag: u8 = a.byte(j)
                 if flag == 97u8 {
                     all = true
-                } else if flag == 105u8 {
-                    interactive = true
-                } else if flag == 108u8 {
-                    list = true
                 } else if flag == 115u8 {
                     score = true
                 } else {
@@ -187,7 +178,7 @@ priv fn parse_query(args: Vec<str>) -> Command fails { Fault } {
         }
         keywords.push(a)
     }
-    Command.Query { keywords, all, interactive, list, score, exclude, base_dir }
+    Command.Query { keywords, all, score, visit, exclude, base_dir }
 }
 
 priv fn parse_remove(args: Vec<str>) -> Command fails { Fault } {

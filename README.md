@@ -29,7 +29,7 @@ tf -                  # previous directory
 tf /some/dir          # enter an existing directory
 ```
 
-Tab completion uses the same matcher. Bash and zsh are also supported:
+Tab completion covers subcommands, options, and directories. Bash and zsh are also supported:
 
 ```sh
 eval "$(tf init bash)"
@@ -42,14 +42,14 @@ The binary exposes subcommands for scripting and maintenance. The shell integrat
 
 ```sh
 tf add [--score N] PATH...
-tf query [--all] [--interactive] [--list] [--score] [--exclude PATH] [--base-dir PATH] [KEYWORDS...]
+tf query [--all] [--score] [--visit] [--exclude PATH] [--base-dir PATH] [KEYWORDS...]
 tf remove PATH...
 tf prune [--dry-run]
 tf doctor [--repair]
 tf init [--hook pwd|prompt|none] bash|fish|zsh
 ```
 
-Relative `--base-dir` and `--exclude` paths are resolved against the current directory. When scores tie, matches are ordered deterministically by the later database entry.
+Relative `--base-dir` and `--exclude` paths are resolved against the current directory. When scores tie, matches are ordered deterministically by the later database entry. `--visit` records the selected directory as accessed; the shell jump wrapper uses it automatically.
 
 ## Maintenance
 
@@ -81,9 +81,7 @@ Measured 2026-12-25 on an AMD Ryzen 7 3700X (Linux 7.3.10, Blood 0.0.22): 10 pai
 
 | Workload | Baseline | `tf` | Speedup |
 |---|---:|---:|---:|
-| `query --all --list` | 19.57 ms | **8.04 ms** | **2.44x** (2.36–2.54) |
-| `query --all --list --score` | 25.54 ms | **8.92 ms** | **2.85x** (2.70–2.90) |
-| `query --all keyword` | 11.54 ms | **6.85 ms** | **1.69x** (1.61–1.73) |
-| `query --all` missing | 13.15 ms | **6.77 ms** | **1.95x** (1.84–2.02) |
-| existing directories (200 entries) | 1.490 ms | **1.418 ms** | **1.04x** (0.96–1.12), inconclusive |
-| `add` (20k-entry database) | 1.299 ms | **1.128 ms** | **1.21x** (1.08–1.27), inconclusive |
+| `query --all keyword` | 11.43 ms | **6.18 ms** | **1.85x** (1.79–1.94) |
+| `query --all keyword --score` | 11.14 ms | **6.43 ms** | **1.74x** (1.63–1.77) |
+| existing directories (200 entries) | 1.626 ms | **1.469 ms** | **1.13x** (0.99–1.18), inconclusive |
+| `add` (20k-entry database) | 1.364 ms | **1.057 ms** | **1.29x** (1.22–1.42) |

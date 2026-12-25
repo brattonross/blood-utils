@@ -69,27 +69,35 @@ test "seeded stateful model: random add/remove/query keeps the database and rank
                     let _ = stamps.remove(path)
                 }
             } else {
+                let text: str = std.sys.Fs.read_text(db_path) ?? ""
+                let current: Vec<Entry> = parse_db(text) ?? Vec.new()
+                let best_path: str = ""
+                let best_score: f64 = -1.0
+                let best_idx: u64 = 0u64
+                let j: u64 = current.len()
+                while j > 0u64 {
+                    j = j - 1u64
+                    let sc: f64 = score_of(current[j].rank, current[j].last_accessed, now)
+                    if best_path.len() == 0u64 || sc > best_score || (sc == best_score && j > best_idx) {
+                        best_path = current[j].path.clone()
+                        best_score = sc
+                        best_idx = j
+                    }
+                }
                 std.sys.Stdio.Capture.clear_stdout()
                 std.sys.Stdio.Capture.clear_stderr()
-                assert run_at(fuzz_words_of(["query", "--all", "--list", "--score"]), now) == 0u8
-                let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
-                let lines: Vec<str> = std.text.split(out, "\n")
-                let emitted: u64 = 0u64
-                let prev_score: f64 = 1.0e300
-                for line in lines {
-                    if line.len() == 0u64 { continue }
-                    assert line.len() >= 8u64 && line.byte(6u64) == 32u8
-                    let score_text: str = line[0u64..6u64].trim()
-                    let path_text: str = line[7u64..line.len()].clone()
-                    let score: f64 = try { std.num.parse_f64(score_text.clone())? } catch { std.Malformed { .. } => -1.0 }
-                    assert score >= 0.0 && score <= prev_score
-                    prev_score = score
-                    assert ranks.lookup(path_text.clone()) is Option.Some { .. }
-                    let expected_score: f64 = score_of(lookup_f64(ranks, path_text.clone()), lookup_u64(stamps, path_text), now)
-                    assert score_field(expected_score) == line[0u64..6u64].clone()
-                    emitted = emitted + 1u64
+                if current.len() == 0u64 {
+                    assert run_at(fuzz_words_of(["query", "--all"]), now) == 1u8
+                } else {
+                    assert run_at(fuzz_words_of(["query", "--all", "--score"]), now) == 0u8
+                    let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+                    let expected: str = ""
+                    expected.push(score_field(best_score))
+                    expected.push(" ")
+                    expected.push(best_path)
+                    expected.push("\n")
+                    assert out == expected
                 }
-                assert emitted == ranks.len()
             }
 
             let text: str = std.sys.Fs.read_text(db_path) ?? ""

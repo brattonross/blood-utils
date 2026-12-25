@@ -40,6 +40,13 @@ test "parse_args decodes prune and doctor flags" {
         Command.Doctor { repair } => assert repair,
         _ => assert false,
     }
+    let visit_query: Command = parse_args(harden_words(["query", "--visit", "alpha"]))?
+    match visit_query {
+        Command.Query { visit, keywords, .. } => {
+            assert visit && keywords.len() == 1u64 && keywords[0] == "alpha"
+        },
+        _ => assert false,
+    }
     let bad: Option<Fault> = try {
         let _ = parse_args(harden_words(["prune", "extra"]))?
         Option.None
@@ -167,7 +174,7 @@ test "prune removes missing directories and dry-run leaves the database intact" 
         let after: Vec<Entry> = parse_db(std.sys.Fs.read_text("$data/db.txt")?)?
         assert after.len() == 1u64 && after[0].path == keep
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_at(harden_words(["query", "--all", "--list"]), 2000u64) == 0u8
+        assert run_at(harden_words(["query", "--all", "keep"]), 2000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "$keep\n"
     }
 }
@@ -227,11 +234,103 @@ test "equal-score matches break ties by the later database entry" {
         assert run_at(harden_words(["add", short.clone()]), 1000u64) == 0u8
         assert run_at(harden_words(["add", long.clone()]), 1000u64) == 0u8
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_at(harden_words(["query", "--all", "--list", "proj"]), 2000u64) == 0u8
-        assert std.sys.Stdio.Capture.stdout_text()? == "$long\n$short\n"
-        std.sys.Stdio.Capture.clear_stdout()
         assert run_at(harden_words(["query", "proj"]), 2000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "$long\n"
+    }
+}
+
+test "query --visit records the selected directory once" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("transfusion-visit")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        let alpha: str = "$root/alpha-proj"
+        let beta: str = "$root/beta-other"
+        std.sys.Fs.make_dir_all(alpha.clone())?
+        std.sys.Fs.make_dir_all(beta.clone())?
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
+        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Env.Test.unset("TF_MAXAGE")
+        std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
+        std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
+        assert run_at(harden_words(["add", alpha.clone()]), 1000u64) == 0u8
+        assert run_at(harden_words(["add", beta.clone()]), 1000u64) == 0u8
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(harden_words(["query", "--visit", "alpha"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "$alpha\n"
+        let entries: Vec<Entry> = parse_db(std.sys.Fs.read_text("$data/db.txt")?)?
+        assert entries.len() == 2u64
+        assert entries[0].path == alpha && entries[0].rank == 2.0 && entries[0].last_accessed == 2000u64
+        assert entries[1].path == beta && entries[1].rank == 1.0 && entries[1].last_accessed == 1000u64
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(harden_words(["query", "--list", "alpha"]), 3000u64) == 2u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unexpected argument")
+    }
+}
+
+test "fish jump uses visit and skips the hook add" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        if std.os.target() is .Windows { return }
+        let fish_program: Option<str> = std.sys.which("fish", std.sys.WhichMode.AllowScripts)
+        let env_program: Option<str> = std.sys.which("env", std.sys.WhichMode.AllowScripts)
+        if fish_program is Option.None || env_program is Option.None { return }
+        let fish_path: str = match fish_program {
+            Option.Some { value } => value,
+            Option.None => return,
+        }
+        let env_path: str = match env_program {
+            Option.Some { value } => value,
+            Option.None => return,
+        }
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("transfusion-fishvisit")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let bin: str = "$root/bin"
+        let log: str = "$root/tf.log"
+        let init_path: str = "$root/init.fish"
+        let home: str = "$root/home"
+        let start: str = "$root/start"
+        let target: str = "$root/target"
+        let other: str = "$root/other"
+        std.sys.Fs.make_dir_all(bin.clone())?
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Fs.make_dir_all(start.clone())?
+        std.sys.Fs.make_dir_all(target.clone())?
+        std.sys.Fs.make_dir_all(other.clone())?
+        let fake_tf: str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$LOG"
+if [ "$1" = "query" ]; then
+    printf '%s\n' "$TARGET"
+fi
+"#
+        harden_write_script("$bin/tf", fake_tf)?
+        std.sys.Fs.write(init_path.clone(), std.bytes.of_str(render_fish("pwd")))?
+        let script: str = r#"source "$INIT"
+cd "$START"
+tf anything
+cd "$OTHER"
+"#
+        let cmd: std.sys.Command = std.sys.command(env_path)
+        std.sys.arg(mut cmd, "PATH=$bin")
+        std.sys.arg(mut cmd, "HOME=$home")
+        std.sys.arg(mut cmd, "LOG=$log")
+        std.sys.arg(mut cmd, "INIT=$init_path")
+        std.sys.arg(mut cmd, "START=$start")
+        std.sys.arg(mut cmd, "TARGET=$target")
+        std.sys.arg(mut cmd, "OTHER=$other")
+        std.sys.arg(mut cmd, fish_path)
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, script)
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        assert out.status == std.sys.Exit.Code { code: 0u8 }
+        let logged: str = std.sys.Fs.read_text(log)?
+        assert logged.contains("query --exclude $start --visit -- anything")
+        assert logged.contains("add -- $other")
+        assert !logged.contains("add -- $target")
+        assert std.text.split(logged, "\n").len() == 3u64
     }
 }
 

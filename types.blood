@@ -17,12 +17,6 @@ pub struct Entry {
     last_accessed: u64,
 }
 
-@derive(Copy)
-pub struct Scored {
-    score: f64,
-    idx: u64,
-}
-
 pub struct MatchEntry {
     path: str,
     score: f64,
@@ -34,9 +28,8 @@ pub enum Command {
     Query {
         keywords: Vec<str>,
         all: bool,
-        interactive: bool,
-        list: bool,
         score: bool,
+        visit: bool,
         exclude: Option<str>,
         base_dir: Option<str>,
     },
@@ -54,7 +47,5 @@ pub enum Fault {
     AlreadyOnly,
     NotDir { path: str },
     NotInDb { path: str },
-    Fzf { msg: str },
     Unsupported { msg: str },
-    Cancelled,
 }

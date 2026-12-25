@@ -37,9 +37,7 @@ test "fuzz: generated database text either parses and round-trips or reports Mal
             Fault.AlreadyOnly => false,
             Fault.NotDir { .. } => false,
             Fault.NotInDb { .. } => false,
-            Fault.Fzf { .. } => false,
             Fault.Unsupported { .. } => false,
-            Fault.Cancelled => false,
         },
     }
     assert ok
@@ -73,8 +71,6 @@ test "fuzz: generated CLI words parse to a command or a usage fault without trap
             Fault.AlreadyOnly => false,
             Fault.NotDir { .. } => false,
             Fault.NotInDb { .. } => false,
-            Fault.Fzf { .. } => false,
-            Fault.Cancelled => false,
         },
     }
     assert ok

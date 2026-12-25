@@ -152,16 +152,30 @@ test "parse_args decodes add, query and remove flags and the -- boundary" {
         },
         _ => assert false,
     }
-    let q: Command = parse_args(words(["query", "-lais", "--exclude", "/cur", "--base-dir=/base", "--", "-kw"]))?
+    let q: Command = parse_args(words(["query", "-as", "--visit", "--exclude", "/cur", "--base-dir=/base", "--", "-kw"]))?
     match q {
-        Command.Query { keywords, all, interactive, list, score, exclude, base_dir } => {
-            assert all && interactive && list && score
+        Command.Query { keywords, all, score, visit, exclude, base_dir } => {
+            assert all && score && visit
             assert keywords.len() == 1u64 && keywords[0] == "-kw"
             assert exclude is Option.Some { value: excluded } && excluded == "/cur"
             assert base_dir is Option.Some { value: base } && base == "/base"
         },
         _ => assert false,
     }
+    let removed_list: Option<Fault> = try {
+        let _ = parse_args(words(["query", "--list"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert removed_list is Option.Some { value: Fault.Usage { .. } }
+    let removed_interactive: Option<Fault> = try {
+        let _ = parse_args(words(["query", "--interactive"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert removed_interactive is Option.Some { value: Fault.Usage { .. } }
     let r: Command = parse_args(words(["remove", "--", "-dir"]))?
     match r {
         Command.Remove { paths } => assert paths.len() == 1u64 && paths[0] == "-dir",
@@ -199,14 +213,18 @@ test "parse_args decodes add, query and remove flags and the -- boundary" {
 
 test "render_fish produces shell integration for arbitrary queries and hooks" {
     let fish_script: str = render_fish("pwd")
-    assert fish_script.contains("command tf add -- (__transfusion_pwd)")
+    assert fish_script.contains(r#"command tf add -- $PWD"#)
+    assert fish_script.contains("--visit")
+    assert fish_script.contains("__transfusion_skip_hook")
     assert fish_script.contains("--on-variable PWD")
     assert fish_script.contains("function tf")
     assert fish_script.contains(r#"command tf $argv"#)
     assert fish_script.contains(r#"__transfusion_z $argv"#)
     assert fish_script.contains("complete --command tf")
-    assert fish_script.contains(r#"builtin commandline --replace -- "$tokens[1] ""#)
     assert fish_script.contains(r#"return $retval"#)
+    assert !fish_script.contains("--list")
+    assert !fish_script.contains("--interactive")
+    assert !fish_script.contains("builtin commandline --replace")
     assert fish_script.contains("--dry-run") && fish_script.contains("--repair")
     assert fish_script.contains("bash fish zsh")
     assert !fish_script.contains("alias z=")
@@ -225,6 +243,9 @@ test "render_fish produces shell integration for arbitrary queries and hooks" {
     assert bash_script.contains(r#"command tf "$@""#)
     assert bash_script.contains("__transfusion_z()")
     assert bash_script.contains("__transfusion_last_pwd")
+    assert bash_script.contains("--visit")
+    assert !bash_script.contains("--list")
+    assert !bash_script.contains("--interactive")
     assert bash_script.contains("complete -F __transfusion_complete tf")
     assert bash_script.contains("add|doctor|init|prune|query|remove")
     assert !bash_script.contains("alias z=")
@@ -235,6 +256,10 @@ test "render_fish produces shell integration for arbitrary queries and hooks" {
     assert zsh_script.contains("add-zsh-hook chpwd __transfusion_hook")
     assert zsh_script.contains("compdef __transfusion_complete tf")
     assert zsh_script.contains("add|doctor|init|prune|query|remove")
+    assert zsh_script.contains("--visit")
+    assert zsh_script.contains("__transfusion_skip_hook")
+    assert !zsh_script.contains("--list")
+    assert !zsh_script.contains("--interactive")
     assert !zsh_script.contains("alias z=")
     assert !zsh_script.contains("__transfusion_zi")
 }
@@ -280,16 +305,13 @@ test "run_at adds, queries, scores, base-filters, excludes and removes against a
         assert db_text == "0000001000\t0000002.00\t$proj_a\n0000002000\t0000002.00\t$proj_b\n"
 
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_at(words(["query", "--list", "--score"]), 2000u64) == 0u8
-        assert std.sys.Stdio.Capture.stdout_text()? == "   8.0 $proj_b\n   8.0 $proj_a\n"
-        std.sys.Stdio.Capture.clear_stdout()
         assert run_at(words(["query", "proj"]), 2000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "$proj_a\n"
         std.sys.Stdio.Capture.clear_stdout()
         assert run_at(words(["query", "--score", "proj"]), 2000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "   8.0 $proj_a\n"
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_at(words(["query", "--list", "--base-dir", "$root/a"]), 2000u64) == 0u8
+        assert run_at(words(["query", "--base-dir", "$root/a"]), 2000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "$proj_a\n"
         std.sys.Stdio.Capture.clear_stdout()
         assert run_at(words(["query", "--exclude", proj_b.clone(), "r"]), 2000u64) == 0u8
@@ -328,14 +350,14 @@ test "run_at query --all keeps missing directories and a missing database is emp
         std.sys.Env.Test.set("HOME", home.clone())
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_at(words(["query", "--list"]), 100u64) == 0u8
+        assert run_at(words(["query"]), 100u64) == 1u8
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert run_at(words(["add", gone.clone()]), 1000u64) == 0u8
         std.sys.Fs.remove_tree(gone.clone())?
         std.sys.Stdio.Capture.clear_stdout()
         assert run_at(words(["query"]), 1000u64) == 1u8
         std.sys.Stdio.Capture.clear_stdout()
-        assert run_at(words(["query", "--all", "--list"]), 1000u64) == 0u8
+        assert run_at(words(["query", "--all"]), 1000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "$gone\n"
     }
 }

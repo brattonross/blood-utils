@@ -15,179 +15,54 @@ priv fn print_line(text: str) needs { std.sys.Stdio } fails { Fault } {
     emit_text(line)?
 }
 
-priv fn flush_out(mut buf: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fault } {
-    if buf.len() == 0u64 { return }
-    try {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe(buf.view_of())?
-    } catch {
-        std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+priv fn print_match(picked: MatchEntry, score: bool) needs { std.sys.Stdio } fails { Fault } {
+    if score {
+        let line: str = ""
+        line.push(score_field(picked.score))
+        line.push(" ")
+        line.push(picked.path)
+        print_line(line)?
+    } else {
+        print_line(picked.path)?
     }
-    buf.clear()
 }
 
-priv fn run_query(keywords: Vec<str>, all: bool, interactive: bool, list: bool, score: bool, exclude: Option<str>, base_dir: Option<str>, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Fault } {
+priv fn run_query(keywords: Vec<str>, all: bool, score: bool, visit: bool, exclude: Option<str>, base_dir: Option<str>, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { Fault } {
     let dir: str = data_dir()?
-    let path: str = std.path.join(dir, "db.txt")
-    let entries: Vec<Entry> = load_db(path)?
-    let patterns: Vec<str> = exclude_patterns()
-    let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
+    let db_path: str = std.path.join(dir, "db.txt")
     let query_base: Option<str> = resolve_query_path(base_dir)?
     let query_exclude: Option<str> = resolve_query_path(exclude)?
-    if !list && !interactive {
-        let picked: MatchEntry = pick_best(entries.view_of(), keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of(), query_exclude)?
-        if score {
-            let line: str = ""
-            line.push(score_field(picked.score))
-            line.push(" ")
-            line.push(picked.path)
-            print_line(line)?
-        } else {
-            print_line(picked.path)?
-        }
-        return
-    }
-    let matches: Vec<MatchEntry> = collect_matches(entries, keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of())
-    if list {
-        let out_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
-        for m in matches {
-            if excludes_path(m.path, query_exclude) { continue }
-            if score {
-                out_buf.push_str(score_field(m.score))
-                out_buf.push_byte(32u8)
-                out_buf.push_str(m.path)
-                out_buf.push_byte(10u8)
-            } else {
-                out_buf.push_str(m.path)
-                out_buf.push_byte(10u8)
-            }
-            if out_buf.len() >= 65536u64 {
-                flush_out(mut out_buf)?
-            }
-        }
-        flush_out(mut out_buf)?
-        return
-    }
-    return run_interactive(matches, query_exclude, score)?
-}
-
-priv fn trim_terminators(s: str) -> str {
-    let end: u64 = s.len()
-    while end > 0u64 && (s.byte(end - 1u64) == 10u8 || s.byte(end - 1u64) == 13u8 || s.byte(end - 1u64) == 0u8) {
-        end = end - 1u64
-    }
-    s[0u64..end].clone()
-}
-
-priv fn run_interactive(matches: Vec<MatchEntry>, exclude: Option<str>, score: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { Fault } {
-    let fzf_path: Option<str> = std.sys.which("fzf", std.sys.WhichMode.AllowScripts)
-    let program: str = match fzf_path {
-        Option.Some { value } => value,
-        Option.None => fail Fault.Fzf { msg: "could not find fzf, is it installed?" },
-    }
-    let cmd: std.sys.Command = std.sys.command(program)
-    let args_list: [str; 16] = [
-        "--delimiter=\t",
-        "--nth=2",
-        "--read0",
-        "--exact",
-        "--no-sort",
-        "--bind=ctrl-z:ignore,btab:up,tab:down",
-        "--cycle",
-        "--keep-right",
-        "--border=sharp",
-        "--height=45%",
-        "--info=inline",
-        "--layout=reverse",
-        "--tabstop=1",
-        "--exit-0",
-        "--preview=command -p ls -Cp {2..}",
-        "--preview-window=down,30%,sharp",
-    ]
-    for a in args_list {
-        std.sys.arg(mut cmd, a)
-    }
-    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
-        stdin: std.sys.StdinMode.Pipe,
-        stdout: std.sys.Stream.Capture,
-        stderr: std.sys.Stream.Inherit,
-        own_group: true,
-        reset_sigpipe: true,
-    }
-    let child: std.sys.IoChild = try {
-        std.sys.spawn_io(cmd, opts)?
-    } catch {
-        std.sys.IoError { kind, path } => {
-            if kind is std.sys.IoKind.NotFound {
-                fail Fault.Fzf { msg: "could not find fzf, is it installed?" }
-            }
-            fail Fault.Io { kind, path: path.clone() }
-        },
-    }
-    let wrote: u64 = 0u64
-    for m in matches {
-        if excludes_path(m.path, exclude) { continue }
-        let line: str = ""
-        line.push(score_field(m.score))
-        line.push("\t")
-        line.push(m.path)
-        line.push_byte(0u8)
-        let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(line.len())
-        bytes.push_str(line)
-        let ok_write: bool = try {
-            child.write_all(bytes.view_of())?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-        if !ok_write { break }
-        wrote = wrote + 1u64
-    }
-    if wrote == 0u64 {
-        child.abort()
-        fail Fault.NotFound
-    }
-    child.close_stdin()
-    let out: std.sys.Output = try {
-        child.close()?
-    } catch {
-        std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
-    }
-    match out.status {
-        std.sys.Exit.Code { code } => {
-            if code == 0u8 {
-                let selected: str = trim_terminators(out.stdout)
-                if selected.len() == 0u64 { fail Fault.NotFound }
-                if score {
-                    print_line(selected)?
-                } else {
-                    let at: Option<u64> = find_first_tab(selected)
-                    match at {
-                        Option.Some { value } => print_line(selected[value + 1u64..selected.len()].clone())?,
-                        Option.None => print_line(selected)?,
-                    }
+    if visit {
+        ensure_data_dir(dir)?
+        let outcome: Result<MatchEntry, Fault> = try {
+            std.sys.Fs.with_lock("$db_path.lock", std.os.FlockMode.Exclusive, || -> Result<MatchEntry, Fault> {
+                try {
+                    let entries: Vec<Entry> = load_db(db_path.clone())?
+                    let patterns: Vec<str> = exclude_patterns()
+                    let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
+                    let picked: MatchEntry = pick_best(entries.view_of(), keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of(), query_exclude)?
+                    let chosen: Vec<str> = Vec.with_capacity(1u64)
+                    chosen.push(picked.path.clone())
+                    run_add_locked(chosen.view_of(), Option.None, now, db_path.clone())?
+                    Result.Ok { value: picked }
+                } catch {
+                    f => Result.Err { error: f }
                 }
-            } else if code == 130u8 {
-                fail Fault.Cancelled
-            } else if code == 1u8 {
-                fail Fault.NotFound
-            } else if code == 2u8 {
-                fail Fault.Fzf { msg: "fzf returned an error" }
-            } else {
-                fail Fault.Fzf { msg: "fzf returned an unknown error" }
-            }
-        },
-        std.sys.Exit.Signal { .. } => fail Fault.Cancelled,
-        std.sys.Exit.Unknown => fail Fault.Fzf { msg: "fzf was terminated" },
+            })?
+        } catch {
+            std.sys.IoError { kind, path: p } => fail Fault.Io { kind, path: p.clone() },
+        }
+        match outcome {
+            Result.Ok { value: picked } => print_match(picked, score)?,
+            Result.Err { error } => fail error,
+        }
+        return
     }
-}
-
-priv fn find_first_tab(s: str) -> Option<u64> {
-    let i: u64 = 0u64
-    while i < s.len() {
-        if s.byte(i) == 9u8 { return Option.Some { value: i } }
-        i = i + 1u64
-    }
-    Option.None
+    let entries: Vec<Entry> = load_db(db_path)?
+    let patterns: Vec<str> = exclude_patterns()
+    let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
+    let picked: MatchEntry = pick_best(entries.view_of(), keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of(), query_exclude)?
+    print_match(picked, score)?
 }
 
 priv fn run_add_locked(paths: [str], score_opt: Option<f64>, now: u64, db_path: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {

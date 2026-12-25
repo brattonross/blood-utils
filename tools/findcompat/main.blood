@@ -9,6 +9,7 @@ Usage: findcompat [PATH...] [EXPRESSION]
 Supported:
   -maxdepth N, -mindepth N
   -type T[,T...]  (-name/-iname PATTERN)
+  -path/-wholename PATTERN (whole-component wildcards)
   -not/! -name PATTERN, -not/! -iname PATTERN, -not/! -path PATTERN
   -L, -print, -print0
 Unsupported expressions exit 2 so the find shim can fall back to GNU find.
@@ -24,6 +25,40 @@ priv fn write_text(s: str) -> bool needs { std.sys.Stdio } {
 
 priv fn unsupported(flag: str) -> Fault {
     Fault.Usage { msg: "unsupported find option '$flag'" }
+}
+
+priv fn path_match_glob_for_bfd(pat: str) -> Option<str> {
+    if pat.len == 0u64 || pat.starts_with("/") || pat.ends_with("/") {
+        return Option.None
+    }
+    let parts: Vec<str> = pat.split("/")
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 8u64)
+    let has_star: bool = false
+    for i in 0..parts.len() {
+        let part: str = parts[i].clone()
+        if part.len == 0u64 || part == "." || part == ".." {
+            return Option.None
+        }
+        if i > 0u64 { out.push_byte('/') }
+        if part == "*" {
+            out.push_str("**")
+            has_star = true
+        } else if part.contains("*") || part.contains("?") || part.contains("[") || part.contains("]") {
+            return Option.None
+        } else {
+            out.push_str(part)
+        }
+    }
+    if !has_star { return Option.None }
+    let s: str = std.bytes.Bytes.into_str_lossy(move out)
+    if s.starts_with("**/") {
+        Option.Some(s)
+    } else {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len + 3u64)
+        b.push_str("**/")
+        b.push_str(s)
+        Option.Some(std.bytes.Bytes.into_str_lossy(move b))
+    }
 }
 
 priv fn path_glob_for_bfd(pat: str) -> str {
@@ -166,7 +201,22 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
             }
             fail unsupported(next)
         }
-        if w == "-path" || w == "-wholename" || w == "-ipath" {
+        if w == "-path" || w == "-wholename" {
+            if have_glob { fail unsupported(w) }
+            if i + 1u64 >= words.len {
+                fail Fault.Usage { msg: "find $w requires a value" }
+            }
+            let pat: str = words[i + 1u64].clone()
+            let Option.Some(glob) = path_match_glob_for_bfd(pat) else {
+                fail unsupported(w)
+            }
+            pattern = glob
+            have_glob = true
+            full_path = true
+            i += 2u64
+            continue
+        }
+        if w == "-ipath" {
             fail unsupported(w)
         }
         if w == "-print" || w == "-a" || w == "-and" {

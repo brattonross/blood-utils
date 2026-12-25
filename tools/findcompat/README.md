@@ -10,6 +10,7 @@ Run from the repository root:
 blood build findcompat.main -o findcompat
 ./findcompat . -maxdepth 3 -type f -name '*.blood'
 ./findcompat src -iname '*.rs' -not -path '*/.git/*'
+./findcompat . -path '*/skip/*'
 ```
 
 ## Shims

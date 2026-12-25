@@ -104,12 +104,22 @@ test "logo selects distro art" {
     let mac: Logo = logo_for("macos", "macOS 15.0")
     assert mac.lines.len() == 7
     assert mac.lines[0] == "        .:'"
+    let debian: Logo = logo_for("debian", "Debian GNU/Linux")
+    assert debian.lines.len() == 7 && debian.lines[0] == "        __  __"
+    let ubuntu: Logo = logo_for("ubuntu", "Ubuntu 24.04")
+    assert ubuntu.lines.len() == 7 && ubuntu.lines[0] == "         _"
+    let fedora: Logo = logo_for("fedora", "Fedora Linux")
+    assert fedora.lines.len() == 7 && fedora.lines[0] == "     .-------."
+    let gentoo: Logo = logo_for("gentoo", "Gentoo")
+    assert gentoo.lines.len() == 7 && gentoo.lines[0] == "        .-''''-."
     let fallback: Logo = logo_for("", "Unknown Linux")
     assert fallback.lines.len() == 7
     assert fallback.lines[0] == "    ___"
     assert logo_for("", "Archcraft Linux").lines[0] == "      /\\"
     assert logo_for("", "NixOS").lines[0] == "        __    ____    __"
     assert logo_for("darwin", "Mac OS X 14").lines[0] == "        .:'"
+    assert logo_for("", "Ubuntu 24.04").lines[0] == "         _"
+    assert logo_for("", "Debian GNU/Linux").lines[0] == "        __  __"
 }
 
 test "uptime parser takes whole seconds" {

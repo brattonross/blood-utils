@@ -33,6 +33,8 @@ files = {
 for rel, body in files.items():
     with open(os.path.join(root, rel), "w") as f:
         f.write(body)
+with open(os.path.join(work, "patterns.txt"), "w") as f:
+    f.write("foo\nbar\n")
 cases = [
     ["-r", "foo", "tree"],
     ["-r", "-n", "foo", "tree"],
@@ -45,6 +47,17 @@ cases = [
     ["-r", "-E", "foo|bar", "--include", "*.txt", "tree"],
     ["-r", "-G", "foo\\|bar", "tree"],
     ["-r", "-L", "needle", "tree"],
+    ["-A", "1", "foo", "tree/a.txt"],
+    ["-B", "1", "foo", "tree/a.txt"],
+    ["-C", "1", "foo", "tree/a.txt"],
+    ["-o", "foo", "tree/a.txt"],
+    ["-r", "--exclude-dir", "skip", "foo", "tree"],
+    ["-e", "foo", "-e", "bar", "tree/a.txt"],
+    ["-r", "-e", "foo", "-e", "bar", "tree"],
+    ["--regexp", "foo", "tree/a.txt"],
+    ["-f", "patterns.txt", "tree/a.txt"],
+    ["-r", "-f", "patterns.txt", "--include", "*.txt", "tree"],
+    ["--null-data", "foo", "tree/a.txt"],
     ["-G", "\\(foo\\|bar\\)", "tree/a.txt"],
     ["-G", "fo\\{1,3\\}", "tree/a.txt"],
     ["-n", "foo", "tree/a.txt"],

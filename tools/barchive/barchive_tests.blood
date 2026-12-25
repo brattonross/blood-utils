@@ -319,3 +319,41 @@ test "tar creation preserves mtimes and hardlinks" {
         assert std.sys.Fs.read_text("$dst/hard.txt")? == "hello"
     }
 }
+
+test "tar hardlinks must target a regular file extracted from the archive" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-hardlink")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let dst: str = "$root/out"
+        std.sys.Fs.make_dir_all(dst)?
+        std.sys.write_text("$dst/target.txt", "secret")?
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        w.write_entry(tar.Header.hardlink("link.txt", "target.txt"), b"", mut out)?
+        w.finish(mut out)?
+        let bad: Option<Fault> = try { extract_tar(out, "hard.tar", TarOpts { directory: dst.clone() })?; Option.None } catch { f => Option.Some(f) }
+        assert bad is .Some(Fault.Fail { .. })
+        assert !std.sys.Fs.exists("$dst/link.txt")?
+    }
+}
+
+test "tar extraction restores directory modes after extracting children" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-dirmode")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        let dh: tar.Header = tar.Header { path: "priv", kind: .Directory, mode: 448u32 }
+        w.write_entry(dh, b"", mut out)?
+        let fh: tar.Header = tar.Header.file("priv/a.txt", 5u64)
+        w.write_entry(fh, b"hello", mut out)?
+        w.finish(mut out)?
+        let dst: str = "$root/out"
+        extract_tar(out, "modes.tar", TarOpts { directory: dst.clone() })?
+        let st: std.sys.CStat = std.os.lstat("$dst/priv")?
+        assert (std.sys.stat_mode(st) & 4095u16) == 448u16
+        assert std.sys.Fs.read_text("$dst/priv/a.txt")? == "hello"
+    }
+}

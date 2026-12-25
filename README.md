@@ -30,10 +30,27 @@ blood build <tool>.main -o <tool>
 
 `./check.sh` runs `blood check`, `blood lint`, and `blood test` for every workspace member,
 then runs the `findcompat`/`grepcompat` differential scripts against GNU `find`/`grep`
-(skipped when `bfd`/`bgrep` is not installed). `./build.sh` builds all seven binaries into
+(skipped when `bfd`/`bgrep` is not installed) and a CLI smoke check (`./smoke.sh`).
+`./build.sh` builds all seven binaries into
 `./bin` (`OUTDIR` overrides); `./install.sh` builds and installs them into `~/.local/bin`
-(`BINDIR` overrides). Set `USE_THORN=1` on any of these scripts to use Thorn with the
-pinned compiler. `transfusion` builds `tf`: `blood build transfusion.main -o tf`.
+(`BINDIR` overrides); `./bench-all.sh` runs every tool benchmark whose reference binary is
+installed (transfusion needs `BBENCH`, `BASELINE_BIN` and `BASELINE_DATA_ENV`). Set
+`USE_THORN=1` on `check.sh`, `build.sh` or `install.sh` to use Thorn with the pinned
+compiler. `transfusion` builds `tf`: `blood build transfusion.main -o tf`.
+
+## Requirements
+
+- [Blood](https://github.com/anomalyco/blood) 0.0.23 (or Thorn 0.3+ with `USE_THORN=1`)
+- Clang 16+ for native builds/tests (`BLOOD_CC` overrides the Clang path)
+- `liblzma` development library for `barchive`'s xz FFI
+- `bfd` and `bgrep` on `PATH` for `findcompat`/`grepcompat` and their differential tests
+- Python 3 for benchmarks and differential scripts
+
+## Updating Blood
+
+The compiler version is pinned in three places: `package.lock` (workspace dependency tag),
+`blood-bin.js` (Thorn release download) and `thorn.lock` (archive hashes). Bump all three
+together and run `thorn lock` after editing `blood-bin.js`.
 
 ## Thorn (optional)
 

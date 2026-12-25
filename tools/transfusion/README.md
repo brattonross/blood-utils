@@ -1,7 +1,5 @@
 # transfusion (`tf`)
 
-> **Status: work in progress.** The CLI, storage format, and behavior may change without notice.
-
 Pure-Blood directory jumper: records visited directories and jumps to the best match for arbitrary query text.
 
 This project is heavily inspired by and based on [zoxide](https://github.com/ajeetdsouza/zoxide). It is not meant as a total zoxide replacement. It is just meant to work nicely for my own uses.

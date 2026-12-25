@@ -37,6 +37,12 @@ test "translate handles multiple types, negation, -L and defaults" {
     assert d.contains("-L") && d[d.len() - 1u64] == "src"
     let e: Vec<str> = translate(words(["-mindepth", "2", "-maxdepth", "4", "-print0", "-name", "a*"]))?
     assert e.contains("--min-depth") && e.contains("-d") && e.contains("-0") && e.contains("-g")
+    let p: Vec<str> = translate(words(["src", "-path", "*/skip/*"]))?
+    assert p.contains("-p") && p.contains("-g") && p.contains("**/skip/**") && p[p.len() - 1u64] == "src"
+    let q: Vec<str> = translate(words(["src", "-wholename", "foo/*"]))?
+    assert q.contains("-p") && q.contains("**/foo/**")
+    let partial: bool = try { let _ = translate(words(["src", "-path", "*skip*"]))?; false } catch { Fault.Usage { .. } => true }
+    assert partial
 }
 
 test "translate rejects unsupported expressions and missing values" {

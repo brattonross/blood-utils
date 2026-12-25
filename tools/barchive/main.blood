@@ -74,6 +74,7 @@ struct DirTime {
     path: str,
     sec: i64,
     nsec: u32,
+    mode: u32,
 }
 
 pub fn main() -> u8 {
@@ -460,6 +461,15 @@ priv fn check_safe_parents(root: str, rel: str) needs { std.os.Libc } fails { Fa
     }
 }
 
+priv fn apply_dir_mode(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } fails { Fault } {
+    let fd: std.os.Fd = std.os.open(path, std.os.O_RDONLY, 0u32) catch { std.os.Errno { code } => fail Fault.Fail { msg: "open $path: ${(std.os.Errno { code }).message()}" } }
+    std.sys.set_file_mode(fd, mode) catch { std.sys.IoError { kind, .. } => {
+        std.sys.Fs.close_quiet(move fd)
+        fail Fault.Fail { msg: "mode $path: $kind" }
+    } }
+    std.sys.Fs.close_quiet(move fd)
+}
+
 priv fn apply_mtime(path: str, sec: i64, nsec: u32, nofollow: bool) needs { std.os.Libc } fails { Fault } {
     let times: std.os.FileTimes = std.os.FileTimes {
         access: std.os.Timespec { sec: 0i64, nsec: std.os.UTIME_OMIT },
@@ -486,6 +496,7 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
     let header: Option<tar.Header> = Option.None
     let content: std.bytes.Bytes = std.bytes.Bytes.new()
     let dir_times: Vec<DirTime> = Vec.new()
+    let regulars: Vec<str> = Vec.new()
     loop {
         let step: tar.Step = try { r.next()? } catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
         match step {
@@ -504,11 +515,12 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
                 match h.kind {
                     .Directory => {
                         make_dir(dst)?
-                        dir_times.push(DirTime { path: dst.clone(), sec: h.mtime, nsec: h.mtime_nsec })
+                        dir_times.push(DirTime { path: dst.clone(), sec: h.mtime, nsec: h.mtime_nsec, mode: if h.mode == 0u32 { 493u32 } else { h.mode & 4095u32 } })
                     },
                     .Regular => {
                         write_file(dst, content.view_of(), h.mode, o.overwrite, o.verbose)?
                         apply_mtime(dst, h.mtime, h.mtime_nsec, false)?
+                        regulars.push(rel.clone())
                     },
                     .Symlink => {
                         make_symlink(dst, h.link, o.overwrite, o.verbose)?
@@ -516,6 +528,9 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
                     },
                     .Hardlink => {
                         let target_rel: str = path_ok_and_strip(h.link, o.strip)?
+                        if !regulars.contains(target_rel) {
+                            fail Fault.Fail { msg: "tar: hardlink target was not extracted as a regular file: $target_rel" }
+                        }
                         check_safe_parents(o.directory, target_rel)?
                         let target: str = dest_path(o.directory, target_rel)
                         remove_existing(dst, o.overwrite, o.verbose)?
@@ -530,8 +545,10 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
             .NeedMore => fail Fault.Fail { msg: "tar: truncated archive" },
         }
     }
-    for dt in dir_times {
+    for i in 0..dir_times.len() {
+        let dt: DirTime = dir_times[dir_times.len() - 1u64 - i]
         apply_mtime(dt.path, dt.sec, dt.nsec, false)?
+        apply_dir_mode(dt.path, dt.mode)?
     }
 }
 

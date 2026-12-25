@@ -57,6 +57,67 @@ priv fn nixos_logo() -> Logo {
     )
 }
 
+
+priv fn debian_logo() -> Logo {
+    make_logo(
+        [
+            "        __  __",
+            "     .-'  `-' `.",
+            "    /   ,---.    \\",
+            "   |   /     \\   |",
+            "    \\   `---'   /",
+            "     `-._   _.-'",
+            "         `-'",
+        ],
+        [196, 160, 124, 88, 52, 24],
+    )
+}
+
+priv fn ubuntu_logo() -> Logo {
+    make_logo(
+        [
+            "         _",
+            "      .-' '-.",
+            "    .'  .-.  '.",
+            "   /   /   \\   \\",
+            "  |   |     |   |",
+            "   \\   \\   /   /",
+            "    '.  '-'  .'",
+        ],
+        [208, 202, 196, 160, 124, 88],
+    )
+}
+
+priv fn fedora_logo() -> Logo {
+    make_logo(
+        [
+            "     .-------.",
+            "    /  ____   \\",
+            "   |  /    \\   |",
+            "   |  \\____/   |",
+            "    \\         /",
+            "     '-------'",
+            "        `--'",
+        ],
+        [39, 33, 27, 21, 57, 63],
+    )
+}
+
+priv fn gentoo_logo() -> Logo {
+    make_logo(
+        [
+            "        .-''''-.",
+            "     .-'  ____  '-.",
+            "    /   .'    '.   \\",
+            "   |   /        \\   |",
+            "    \\  \\        /  /",
+            "     '-.'------'.''",
+            "        '-....-'",
+        ],
+        [105, 99, 93, 63, 57, 51],
+    )
+}
+
 priv fn macos_logo() -> Logo {
     make_logo(
         [
@@ -95,6 +156,18 @@ pub fn logo_for(os_id: str, os_name: str) -> Logo {
     };
     if id == "nixos" || id.starts_with("nixos") || name.contains("nixos") {
         return nixos_logo()
+    };
+    if id == "ubuntu" || id.starts_with("ubuntu") || name.contains("ubuntu") {
+        return ubuntu_logo()
+    };
+    if id == "debian" || id.starts_with("debian") || name.contains("debian") {
+        return debian_logo()
+    };
+    if id == "fedora" || id.starts_with("fedora") || name.contains("fedora") {
+        return fedora_logo()
+    };
+    if id == "gentoo" || id.starts_with("gentoo") || name.contains("gentoo") {
+        return gentoo_logo()
     };
     if id == "macos" || id == "darwin" || id == "osx" || name.contains("macos") || name.contains("mac os") || name.contains("os x") {
         return macos_logo()

@@ -24,3 +24,5 @@ for script in tools/findcompat/differential.sh tools/grepcompat/differential.sh;
         exit "$status"
     fi
 done
+echo "== smoke"
+./smoke.sh

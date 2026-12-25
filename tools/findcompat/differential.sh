@@ -43,6 +43,8 @@ cases = [
     ["tree", "-type", "f,l"],
     ["tree", "-type", "f", "-not", "-name", "c.txt"],
     ["tree", "-type", "f", "-not", "-path", "*/skip/*"],
+    ["tree", "-path", "*/skip/*"],
+    ["tree", "-wholename", "*/sub/*"],
     ["tree", "-type", "f", "-name", "a*"],
     ["-L", "tree", "-type", "f"],
     ["tree", "-type", "f", "-print0"],

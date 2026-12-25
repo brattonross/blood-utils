@@ -1,0 +1,251 @@
+namespace bdirenv
+
+fn sample_env() -> Map<str, str> {
+    let env: Map<str, str> = Map.new()
+    env.insert("KEEP", "same")
+    env.insert("CHANGE", "old")
+    env.insert("GONE", "bye")
+    env.insert("PWD", "/a")
+    env.insert("OLDPWD", "/z")
+    env.insert("_", "/bin/old")
+    env.insert("SHLVL", "1")
+    env.insert("BAD-NAME", "x")
+    env
+}
+
+test "parse_env_nul parses values with spaces, equals, newlines and empties" {
+    let raw: str = "A=1\0B=two words\0C=\0D=x=y\0E=line1\nline2\0BAD\0=noname\0"
+    let env: Map<str, str> = parse_env_nul(raw)
+    let a = env.get_view("A")
+    if a is .Some(v) {
+        assert v == "1"
+    } else {
+        assert false
+    }
+    let b = env.get_view("B")
+    if b is .Some(v) {
+        assert v == "two words"
+    } else {
+        assert false
+    }
+    let c = env.get_view("C")
+    if c is .Some(v) {
+        assert v == ""
+    } else {
+        assert false
+    }
+    let d = env.get_view("D")
+    if d is .Some(v) {
+        assert v == "x=y"
+    } else {
+        assert false
+    }
+    let e = env.get_view("E")
+    if e is .Some(v) {
+        assert v == "line1\nline2"
+    } else {
+        assert false
+    }
+    assert !env.contains("BAD")
+    assert !env.contains("")
+    assert env.len() == 5u64
+    let empty: Map<str, str> = parse_env_nul("")
+    assert empty.is_empty()
+    let no_nul: Map<str, str> = parse_env_nul("X=\"quoted\"\nY=2")
+    assert no_nul.len() == 1u64
+    if no_nul.get_view("X") is .Some(v) {
+        assert v == "\"quoted\"\nY=2"
+    } else {
+        assert false
+    }
+}
+
+test "diff_env emits sorted sets and unsets and ignores shell variables" {
+    let old: Map<str, str> = sample_env()
+    let new: Map<str, str> = Map.new()
+    new.insert("KEEP", "same")
+    new.insert("CHANGE", "new")
+    new.insert("ADDED", "yes")
+    new.insert("EMPTY", "")
+    new.insert("PWD", "/b")
+    new.insert("OLDPWD", "/y")
+    new.insert("_", "/bin/new")
+    new.insert("SHLVL", "2")
+    new.insert("BAD-NAME", "y")
+    let changes: Vec<EnvChange> = diff_env(old, new)
+    assert changes.len() == 4u64
+    let fish: str = render_fish(changes)
+    let want: str = "set -gx ADDED 'yes'\nset -gx CHANGE 'new'\nset -gx EMPTY ''\nset -e -g GONE\n"
+    assert fish == want
+    match changes[0] {
+        .Set { key, value } => {
+            assert key == "ADDED"
+            assert value == "yes"
+        },
+        .Unset { .. } => assert false,
+    }
+    match changes[3] {
+        .Unset { key } => assert key == "GONE",
+        .Set { .. } => assert false,
+    }
+    let same: Map<str, str> = sample_env()
+    assert diff_env(old, same).is_empty()
+    assert render_fish(diff_env(old, same)).is_empty()
+    let only_old: Map<str, str> = Map.new()
+    let only_new: Map<str, str> = Map.new()
+    assert render_fish(diff_env(only_old, only_new)).is_empty()
+}
+
+test "diff_env treats a newly defined empty value as a set" {
+    let old: Map<str, str> = Map.new()
+    old.insert("A", "1")
+    let new: Map<str, str> = Map.new()
+    new.insert("A", "")
+    let changes: Vec<EnvChange> = diff_env(old, new)
+    assert changes.len() == 1u64
+    assert render_fish(changes) == "set -gx A ''\n"
+}
+
+test "fish_quote single-quotes and escapes quotes and backslashes" {
+    assert fish_quote("plain") == "'plain'"
+    assert fish_quote("") == "''"
+    assert fish_quote("it's") == "'it\\'s'"
+    assert fish_quote("a\\b") == "'a\\\\b'"
+    let tricky: str = "$(touch /tmp/bdirenv_pwned) `id` \"q\" ; | & > <\nnext"
+    assert fish_quote(tricky) == "'$(touch /tmp/bdirenv_pwned) `id` \"q\" ; | & > <\nnext'"
+    assert fish_quote("café") == "'café'"
+}
+
+test "render_fish skips invalid variable names and blocks injection" {
+    let changes: Vec<EnvChange> = Vec.new()
+    changes.push(EnvChange.Set { key: "GOOD", value: "a'b" })
+    changes.push(EnvChange.Set { key: "BAD; rm -rf /", value: "x" })
+    changes.push(EnvChange.Set { key: "9LIVES", value: "x" })
+    changes.push(EnvChange.Unset { key: "BAD KEY" })
+    changes.push(EnvChange.Unset { key: "GONE" })
+    assert render_fish(changes) == "set -gx GOOD 'a\\'b'\nset -e -g GONE\n"
+    assert is_valid_env_key("_A1")
+    assert is_valid_env_key("PATH")
+    assert !is_valid_env_key("")
+    assert !is_valid_env_key("1A")
+    assert !is_valid_env_key("A-B")
+    assert !is_valid_env_key("A=B")
+}
+
+test "format_env_entries sorts keys and preserves values" {
+    let env: Map<str, str> = Map.new()
+    env.insert("Z", "last")
+    env.insert("A", "x=y\nz")
+    env.insert("M", "")
+    let entries: Vec<str> = format_env_entries(env)
+    assert entries.len() == 3u64
+    assert entries[0] == "A=x=y\nz"
+    assert entries[1] == "M="
+    assert entries[2] == "Z=last"
+}
+
+test "env_from_vars and clone_env copy independent maps" {
+    let vars: Vec<(str, str)> = Vec.new()
+    vars.push(("A", "1"))
+    vars.push(("B", "two words"))
+    let env: Map<str, str> = env_from_vars(vars)
+    assert env.len() == 2u64
+    let copy: Map<str, str> = clone_env(env)
+    copy.insert("C", "3")
+    let _ = copy.remove("A")
+    assert env.len() == 2u64
+    assert copy.len() == 2u64
+    assert env.contains("A")
+    assert !copy.contains("A")
+    assert copy.contains("C")
+}
+
+test "capture_envrc runs sh, captures exports, PATH, unset and empty values" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_capture")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let envrc: str = std.path.join(root, ".envrc")
+        let script: str = "# comment\nexport CAP_A=hello\nexport CAP_B='two words'\nexport CAP_PATH=\"$$PWD/bin:$$CAP_PATH\"\nexport CAP_EMPTY=\nunset CAP_OLD\n"
+        std.sys.write_text(envrc, script)?
+        let base: Map<str, str> = Map.new()
+        base.insert("CAP_PATH", "/usr/bin:/bin")
+        base.insert("CAP_OLD", "was")
+        let out: ExecOutcome = capture_envrc(envrc, base)
+        assert out.ok
+        if out.env.get_view("CAP_A") is .Some(v) {
+            assert v == "hello"
+        } else {
+            assert false
+        }
+        if out.env.get_view("CAP_B") is .Some(v) {
+            assert v == "two words"
+        } else {
+            assert false
+        }
+        let want_path: str = "$root/bin:/usr/bin:/bin"
+        if out.env.get_view("CAP_PATH") is .Some(v) {
+            assert v == want_path
+        } else {
+            assert false
+        }
+        if out.env.get_view("CAP_EMPTY") is .Some(v) {
+            assert v == ""
+        } else {
+            assert false
+        }
+        assert !out.env.contains("CAP_OLD")
+    }
+}
+
+test "capture_envrc reports failed or exiting scripts" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_capture_fail")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let base: Map<str, str> = Map.new()
+        base.insert("A", "1")
+        let failing: str = std.path.join(root, "failing.envrc")
+        std.sys.write_text(failing, "export A=2\nfalse\n")?
+        let out1: ExecOutcome = capture_envrc(failing, base)
+        assert !out1.ok
+        let exiting: str = std.path.join(root, "exiting.envrc")
+        std.sys.write_text(exiting, "export A=2\nexit 0\n")?
+        let out2: ExecOutcome = capture_envrc(exiting, base)
+        assert !out2.ok
+        let noisy: str = std.path.join(root, "noisy.envrc")
+        std.sys.write_text(noisy, "echo noise\nexport A=2\n")?
+        let out3: ExecOutcome = capture_envrc(noisy, base)
+        assert out3.ok
+        if out3.env.get_view("A") is .Some(v) {
+            assert v == "2"
+        } else {
+            assert false
+        }
+    }
+}
+
+priv fn fuzz_raw(mut tt: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012_= -./'\\\"$\n\t"
+    let n: u64 = tt.pick(64u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n {
+        if tt.pick(12u64) == 0u64 { b.push_byte(0u8) } else { b.push_byte(alphabet.byte(tt.pick(alphabet.len()))) }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven env parsing and fish rendering never trap" (seed: u64, mut t: std.Tape) {
+    for _ in 0..6u64 {
+        let raw1: str = fuzz_raw(mut t)
+        let raw2: str = fuzz_raw(mut t)
+        let old: Map<str, str> = parse_env_nul(raw1)
+        let new: Map<str, str> = parse_env_nul(raw2)
+        let changes: Vec<EnvChange> = diff_env(old, new)
+        let rendered: str = render_fish(changes)
+        // No raw newline can escape a value outside its single-quoted argument.
+        let quote: str = fish_quote(raw1)
+        assert quote.starts_with("'") && quote.ends_with("'")
+        assert rendered.len() >= 0u64
+    }
+}

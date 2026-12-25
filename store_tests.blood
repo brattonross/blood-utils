@@ -1,0 +1,140 @@
+namespace bdirenv
+
+test "hash_text matches BLAKE3 test vectors" {
+    assert hash_text("") == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    assert hash_text("abc") == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    assert hash_text("abc") != hash_text("abd")
+    assert hash_text("abc").len() == 64u64
+}
+
+test "hex_text round-trips and allow records parse" {
+    assert hex_text("a/b\nc") == "612f620a63"
+    let decoded: Option<str> = unhex_text("612f620a63")
+    if decoded is .Some(v) {
+        assert v == "a/b\nc"
+    } else {
+        assert false
+    }
+    assert unhex_text("zz") is .None
+    let empty_hex: Option<str> = unhex_text("")
+    if empty_hex is .Some(e) {
+        assert e == ""
+    } else {
+        assert false
+    }
+    let rec: AllowRecord = AllowRecord { path: "/tmp/x/.envrc", content_hash: hash_text("export A=1\n") }
+    let text: str = encode_allow_record(rec)
+    let parsed: Option<AllowRecord> = parse_allow_record(text)
+    assert parsed.is_some()
+    if parsed is .Some(p) {
+        assert p.path == "/tmp/x/.envrc"
+        assert p.content_hash == rec.content_hash
+    }
+    assert parse_allow_record("only-one-line\n") is .None
+    assert parse_allow_record("hash\nnot-hex\n") is .None
+}
+
+test "allow store records, detects changes, disallows and prunes" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_allow")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let store: AllowStore = AllowStore { dir: std.path.join(root, "data") }
+        let a_dir: str = std.path.join(root, "a")
+        let b_dir: str = std.path.join(root, "b")
+        std.sys.Fs.make_dir_all(a_dir)?
+        std.sys.Fs.make_dir_all(b_dir)?
+        let a: str = std.path.join(a_dir, ".envrc")
+        let b: str = std.path.join(b_dir, ".envrc")
+        std.sys.write_text(a, "export A=1\n")?
+        std.sys.write_text(b, "export B=2\n")?
+        let a_hash: str = hash_text("export A=1\n")
+        let st0: AllowState = allow_status(store, a, a_hash)
+        assert st0 is AllowState.NotAllowed
+        allow_file(store, a, "export A=1\n")?
+        allow_file(store, b, "export B=2\n")?
+        let st1: AllowState = allow_status(store, a, a_hash)
+        assert st1 is AllowState.Allowed
+        let st2: AllowState = allow_status(store, a, hash_text("export A=2\n"))
+        assert st2 is AllowState.Changed
+        let rec: Option<AllowRecord> = read_allow(store, a)
+        assert rec.is_some()
+        if rec is .Some(r) {
+            assert r.path == a
+            assert r.content_hash == a_hash
+        }
+        std.sys.Fs.remove(b)?
+        let res: PruneResult = prune_allows(store)
+        assert res.removed == 1u64
+        assert res.kept == 1u64
+        let st3: AllowState = allow_status(store, a, a_hash)
+        assert st3 is AllowState.Allowed
+        assert read_allow(store, b) is .None
+        assert disallow_file(store, a)
+        assert !disallow_file(store, a)
+        let st4: AllowState = allow_status(store, a, a_hash)
+        assert st4 is AllowState.NotAllowed
+    }
+}
+
+test "session state round-trips empty, unset and binary-ish values" {
+    let entries: Vec<TrackedVar> = Vec.new()
+    entries.push(TrackedVar { key: "FOO", old: .Some("old value") })
+    entries.push(TrackedVar { key: "EMPTY", old: .Some("") })
+    entries.push(TrackedVar { key: "SECRET", old: Option.None })
+    entries.push(TrackedVar { key: "MULTI", old: .Some("line1\nline2\t'\"\\") })
+    let st: SessionState = SessionState { file: "/tmp/proj/.envrc", hash: "abc123", entries, warned: true, failed: false }
+    let text: str = encode_state(st)
+    let back: SessionState = parse_state(text)
+    assert state_equal(st, back)
+    assert back.file == "/tmp/proj/.envrc"
+    assert back.hash == "abc123"
+    assert back.warned
+    assert back.entries.len() == 4u64
+    if back.entries[0].old is .Some(v) {
+        assert v == "old value"
+    } else {
+        assert false
+    }
+    if back.entries[1].old is .Some(v) {
+        assert v == ""
+    } else {
+        assert false
+    }
+    assert back.entries[2].old.is_none()
+    if back.entries[3].old is .Some(v) {
+        assert v == "line1\nline2\t'\"\\"
+    } else {
+        assert false
+    }
+    assert state_equal(parse_state(""), empty_state())
+    assert state_is_empty(empty_state())
+    assert !state_is_empty(back)
+    assert state_file_path("/state", "123") != state_file_path("/state", "456")
+    assert state_file_path("/state", "../escape").starts_with("/state/")
+}
+
+test "find_envrc walks upward to the nearest .envrc" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_find")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let a: str = std.path.join(root, "a")
+        let nested: str = std.path.join(a, "b/c")
+        std.sys.Fs.make_dir_all(nested)?
+        let top: str = std.path.join(root, ".envrc")
+        let inner: str = std.path.join(a, ".envrc")
+        std.sys.write_text(top, "export X=1\n")?
+        std.sys.write_text(inner, "export X=2\n")?
+        let from_nested: Option<str> = find_envrc(nested)
+        assert from_nested.is_some()
+        if from_nested is .Some(p) {
+            assert p == inner
+        }
+        let from_root: Option<str> = find_envrc(root)
+        assert from_root.is_some()
+        if from_root is .Some(p) {
+            assert p == top
+        }
+    }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "bdirenv"
+    version: "0.1.0"
+    entry: "bdirenv.main"
+}

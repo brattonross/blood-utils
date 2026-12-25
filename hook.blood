@@ -1,0 +1,122 @@
+namespace bdirenv
+
+pub struct HookResult {
+    pub output: str,
+    pub warning: Option<str>,
+    pub state: SessionState,
+    pub changed: bool,
+}
+
+fn apply_restore(current_env: Map<str, str>, state: SessionState) -> Map<str, str> {
+    let base: Map<str, str> = clone_env(current_env)
+    for e in state.entries {
+        if e.old is .Some(v) {
+            base.insert(e.key.clone(), v.clone())
+        } else {
+            let _ = base.remove(e.key.clone())
+        }
+    }
+    base
+}
+
+fn tracked_entries(base: Map<str, str>, new_env: Map<str, str>) -> Vec<TrackedVar> {
+    let out: Vec<TrackedVar> = Vec.new()
+    let changes: Vec<EnvChange> = diff_env(base, new_env)
+    for c in changes {
+        match c {
+            .Set { key, .. } => {
+                let owned_key: str = key.clone()
+                let old: Option<str> = base.lookup(owned_key)
+                out.push(TrackedVar { key: owned_key, old })
+            },
+            .Unset { key } => {
+                let owned_key: str = key.clone()
+                let old: Option<str> = base.lookup(owned_key)
+                out.push(TrackedVar { key: owned_key, old })
+            },
+        }
+    }
+    out
+}
+
+pub fn fish_hook_script() -> str {
+    "function __bdirenv_hook --on-variable PWD --on-event fish_prompt\n    command bdirenv hook exec --session $$fish_pid | source\nend\n__bdirenv_hook\n"
+}
+
+pub fn evaluate_hook(cwd: str, current_env: Map<str, str>, move old_state: SessionState, store: AllowStore) -> HookResult needs { std.sys.Fs, std.sys.Process } {
+    let found: Option<str> = find_envrc(cwd)
+    if found is .Some(envrc) {
+        let content_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_text(envrc)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+            std.Malformed { .. } => Option.None,
+        }
+        if content_opt is .Some(content) {
+            let content_hash: str = hash_text(content)
+            let status: AllowState = allow_status(store, envrc, content_hash)
+            if status is AllowState.Allowed {
+                if old_state.file == envrc && old_state.hash == content_hash && !old_state.warned {
+                    return HookResult { output: "", warning: Option.None, state: old_state, changed: false }
+                }
+                if old_state.file == envrc && old_state.hash == content_hash && old_state.entries.is_empty() && old_state.warned && old_state.failed {
+                    return HookResult { output: "", warning: Option.None, state: old_state, changed: false }
+                }
+                let base: Map<str, str> = apply_restore(current_env, old_state)
+                let outcome: ExecOutcome = capture_envrc(envrc, base)
+                if outcome.ok {
+                    let changes: Vec<EnvChange> = diff_env(current_env, outcome.env)
+                    let output: str = render_fish(changes)
+                    let entries: Vec<TrackedVar> = tracked_entries(base, outcome.env)
+                    let new_state: SessionState = SessionState { file: envrc, hash: content_hash, entries, warned: false, failed: false }
+                    let changed: bool = !state_equal(old_state, new_state)
+                    HookResult { output, warning: Option.None, state: new_state, changed }
+                } else {
+                    let warning: str = "bdirenv: $envrc failed to load"
+                    let base_changes: Vec<EnvChange> = diff_env(current_env, base)
+                    let output: str = render_fish(base_changes)
+                    let new_state: SessionState = SessionState { file: envrc, hash: content_hash, entries: Vec.new(), warned: true, failed: true }
+                    let changed: bool = !state_equal(old_state, new_state)
+                    HookResult { output, warning: .Some(warning), state: new_state, changed }
+                }
+            } else {
+                let reason: str = if status is AllowState.Changed {
+                    "changed since it was allowed"
+                } else {
+                    "not allowed"
+                }
+                if old_state.file == envrc && old_state.hash == content_hash && old_state.entries.is_empty() && old_state.warned {
+                    return HookResult { output: "", warning: Option.None, state: old_state, changed: false }
+                }
+                let warning: str = "bdirenv: $envrc $reason (run 'bdirenv allow')"
+                let base: Map<str, str> = apply_restore(current_env, old_state)
+                let changes: Vec<EnvChange> = diff_env(current_env, base)
+                let output: str = render_fish(changes)
+                let new_state: SessionState = SessionState { file: envrc, hash: content_hash, entries: Vec.new(), warned: true, failed: false }
+                let changed: bool = !state_equal(old_state, new_state)
+                HookResult { output, warning: .Some(warning), state: new_state, changed }
+            }
+        } else {
+            if old_state.file == envrc && old_state.hash == "" && old_state.entries.is_empty() && old_state.warned {
+                return HookResult { output: "", warning: Option.None, state: old_state, changed: false }
+            }
+            let warning: str = "bdirenv: $envrc could not be read"
+            let base: Map<str, str> = apply_restore(current_env, old_state)
+            let changes: Vec<EnvChange> = diff_env(current_env, base)
+            let output: str = render_fish(changes)
+            let new_state: SessionState = SessionState { file: envrc, hash: "", entries: Vec.new(), warned: true, failed: true }
+            let changed: bool = !state_equal(old_state, new_state)
+            HookResult { output, warning: .Some(warning), state: new_state, changed }
+        }
+    } else {
+        if state_is_empty(old_state) {
+            return HookResult { output: "", warning: Option.None, state: old_state, changed: false }
+        }
+        let base: Map<str, str> = apply_restore(current_env, old_state)
+        let changes: Vec<EnvChange> = diff_env(current_env, base)
+        let output: str = render_fish(changes)
+        let new_state: SessionState = empty_state()
+        let changed: bool = !state_equal(old_state, new_state)
+        HookResult { output, warning: Option.None, state: new_state, changed }
+    }
+}

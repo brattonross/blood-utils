@@ -1,0 +1,481 @@
+namespace beza
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "beza ${VERSION_TRIPLE}"
+
+pub enum Fault {
+    Help,
+    Version,
+    Usage { msg: str },
+}
+
+pub const HELP: str = "beza ${VERSION_TRIPLE} — a small eza-style directory lister in Blood
+
+Usage: beza [OPTIONS] [FILE]...
+
+Layout:
+  -1, --oneline              one entry per line
+  -l, --long                 extended metadata table
+  -G, --grid                 grid layout
+  -x, --across               fill grid across instead of down
+  -T, --tree                 recurse as a tree
+  -R, --recurse              recurse into directories
+  -L, --level DEPTH          limit recursion depth
+  -w, --width COLS           set screen width
+  -d, --list-dirs            treat directories as files
+
+Filtering and sorting:
+  -a, --all                  show hidden entries (repeat for . and ..)
+  -A, --almost-all           show hidden entries
+  -D, --only-dirs            list only directories
+  -f, --only-files           list only files
+  -I, --ignore-glob GLOBS    pipe-separated name globs to ignore
+      --group-directories-first
+      --group-directories-last
+  -s, --sort FIELD           name, Name, ext, size, date, modified, inode, type, none
+  -r, --reverse              reverse the sort
+      --no-symlinks          hide symbolic links
+
+Display:
+  -F, --classify[=WHEN]      append type indicators (always, auto, never)
+      --color[=WHEN]         always, auto, never (default: auto)
+      --icons[=WHEN]         show file icons (always, auto, never)
+  -X, --dereference          follow symbolic links when showing metadata
+  -h, --header               add a header row to the long view
+  -i, --inode                show inode numbers
+      --octal-permissions    show octal permissions
+  -H, --links                show hard-link counts
+  -b, --binary               binary unit prefixes (Ki, Mi, Gi)
+  -B, --bytes                exact byte sizes with thousands separators
+  -g, --group                show group names
+  -n, --numeric              numeric user and group ids
+  -t, --time FIELD           modified, accessed, changed or created
+  -m, --modified             show modified time
+  -u, --accessed             show accessed time
+      --changed              show changed time
+  -U, --created              show created time
+      --time-style STYLE     default or long-iso
+      --no-permissions       hide permissions
+      --no-filesize          hide sizes
+      --no-user              hide users
+      --no-time              hide dates
+
+  -?, --help                 print this help
+  -v, --version              print the version
+"
+
+@derive(Copy)
+pub enum SortKey {
+    Name,
+    NameCase,
+    Ext,
+    Size,
+    Modified,
+    Inode,
+    Type,
+    None,
+}
+
+@derive(Copy)
+pub enum GroupDirs {
+    None,
+    First,
+    Last,
+}
+
+@derive(Copy, std.Eq)
+pub enum WhenMode {
+    Auto,
+    Always,
+    Never,
+}
+
+@derive(Copy)
+pub enum TimeField {
+    Modified,
+    Accessed,
+    Changed,
+    Created,
+}
+
+@derive(Copy)
+pub enum TimeStyle {
+    Default,
+    LongIso,
+}
+
+@derive(Copy)
+pub enum Layout {
+    Auto,
+    Grid,
+    Long,
+    OneLine,
+    Tree,
+}
+
+pub struct Options {
+    long: bool = false,
+    tree: bool = false,
+    recurse: bool = false,
+    oneline: bool = false,
+    grid: bool = false,
+    across: bool = false,
+    list_dirs: bool = false,
+    all_count: u8 = 0,
+    only_dirs: bool = false,
+    only_files: bool = false,
+    show_symlinks: bool = false,
+    no_symlinks: bool = false,
+    ignore_globs: Vec<str> = [],
+    level: Option<u64> = .None,
+    width: Option<u64> = .None,
+    classify: WhenMode = .Never,
+    color: std.sys.ColorMode = .Auto,
+    icons: WhenMode = .Never,
+    deref: bool = false,
+    header: bool = false,
+    inode: bool = false,
+    octal: bool = false,
+    links: bool = false,
+    blocksize: bool = false,
+    binary: bool = false,
+    bytes_mode: bool = false,
+    group: bool = false,
+    numeric: bool = false,
+    time_field: TimeField = .Modified,
+    time_style: TimeStyle = .Default,
+    no_permissions: bool = false,
+    no_filesize: bool = false,
+    no_user: bool = false,
+    no_time: bool = false,
+    group_dirs: GroupDirs = .None,
+    sort: SortKey = .Name,
+    reverse: bool = false,
+    paths: Vec<str> = [],
+}
+
+pub fn Options.layout(o: Options) -> Layout {
+    if o.tree { .Tree }
+    else if o.long { .Long }
+    else if o.oneline { .OneLine }
+    else if o.grid { .Grid }
+    else { .Auto }
+}
+
+pub fn Options.include_hidden(o: Options) -> bool { o.all_count > 0u8 }
+pub fn Options.show_dots(o: Options) -> bool { o.all_count > 1u8 }
+
+priv fn parse_when(text: str, what: str) -> WhenMode fails { Fault } {
+    if text == "always" { .Always }
+    else if text == "auto" { .Auto }
+    else if text == "never" { .Never }
+    else { fail Fault.Usage { msg: "beza: invalid $what value '$text' (expected always, auto or never)" } }
+}
+
+priv fn parse_color_when(text: str) -> std.sys.ColorMode fails { Fault } {
+    match (try std.sys.ColorMode.parse(text)) {
+        .Ok(v) => v,
+        .Err { .. } => fail Fault.Usage { msg: "beza: invalid --color value '$text' (expected always, auto or never)" },
+    }
+}
+
+priv fn parse_num(text: str, what: str) -> u64 fails { Fault } {
+    try { std.text.parse_u64(text)? } catch {
+        _ => fail Fault.Usage { msg: "beza: invalid $what '$text'" },
+    }
+}
+
+priv fn parse_sort(text: str) -> SortKey fails { Fault } {
+    if text == "name" || text == ".name" { .Name }
+    else if text == "Name" || text == ".Name" { .NameCase }
+    else if text == "ext" || text == "extension" { .Ext }
+    else if text == "size" { .Size }
+    else if text == "date" || text == "time" || text == "modified" || text == "mod" || text == "age" { .Modified }
+    else if text == "accessed" || text == "acc" { .Modified }
+    else if text == "changed" || text == "ch" { .Modified }
+    else if text == "created" || text == "cr" { .Modified }
+    else if text == "inode" { .Inode }
+    else if text == "type" { .Type }
+    else if text == "none" { .None }
+    else { fail Fault.Usage { msg: "beza: invalid --sort value '$text'" } }
+}
+
+priv fn parse_time(text: str) -> TimeField fails { Fault } {
+    if text == "mod" || text == "modified" { .Modified }
+    else if text == "acc" || text == "accessed" { .Accessed }
+    else if text == "ch" || text == "changed" { .Changed }
+    else if text == "cr" || text == "created" { .Created }
+    else { fail Fault.Usage { msg: "beza: invalid --time value '$text'" } }
+}
+
+priv fn parse_time_style(text: str) -> TimeStyle fails { Fault } {
+    if text == "default" { .Default }
+    else if text == "long-iso" || text == "iso" || text == "full-iso" { .LongIso }
+    else { fail Fault.Usage { msg: "beza: invalid --time-style value '$text'" } }
+}
+
+priv fn is_when_word(text: str) -> bool {
+    text == "always" || text == "auto" || text == "never"
+}
+
+priv fn next_value(args: [str], i: u64, flag: str) -> (str, u64) fails { Fault } {
+    if i >= args.len() {
+        fail Fault.Usage { msg: "beza: option $flag requires a value" }
+    }
+    (args[i].clone(), i + 1u64)
+}
+
+priv fn push_ignore_words(mut o: Options, value: str) {
+    for part in value.split("|") {
+        if part.len() > 0 { o.ignore_globs.push(part.clone()) }
+    }
+}
+
+priv fn set_short_value(c: u8, val: str, mut o: Options, flag: str) fails { Fault } {
+    if c == 'L' { o.level = .Some(parse_num(val, "--level")?) }
+    else if c == 'w' { o.width = .Some(parse_num(val, "--width")?) }
+    else if c == 's' { o.sort = parse_sort(val)? }
+    else if c == 't' { o.time_field = parse_time(val)? }
+    else { push_ignore_words(mut o, val) }
+}
+
+priv fn apply_short(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { Fault } {
+    let j: u64 = 1u64
+    while j < a.len() {
+        let c: u8 = a.byte(j)
+        if c == '?' {
+            fail Fault.Help
+        } else if c == 'v' || c == 'V' {
+            fail Fault.Version
+        } else if c == 'l' {
+            o.long = true
+            j += 1u64
+        } else if c == '1' {
+            o.oneline = true
+            j += 1u64
+        } else if c == 'G' {
+            o.grid = true
+            j += 1u64
+        } else if c == 'x' {
+            o.across = true
+            j += 1u64
+        } else if c == 'R' {
+            o.recurse = true
+            j += 1u64
+        } else if c == 'T' {
+            o.tree = true
+            j += 1u64
+        } else if c == 'F' {
+            o.classify = .Always
+            j += 1u64
+        } else if c == 'X' {
+            o.deref = true
+            j += 1u64
+        } else if c == 'a' {
+            if o.all_count < 2u8 { o.all_count += 1u8 }
+            j += 1u64
+        } else if c == 'A' {
+            if o.all_count < 1u8 { o.all_count = 1u8 }
+            j += 1u64
+        } else if c == 'd' {
+            o.list_dirs = true
+            j += 1u64
+        } else if c == 'D' {
+            o.only_dirs = true
+            j += 1u64
+        } else if c == 'f' {
+            o.only_files = true
+            j += 1u64
+        } else if c == 'r' {
+            o.reverse = true
+            j += 1u64
+        } else if c == 'h' {
+            o.header = true
+            j += 1u64
+        } else if c == 'i' {
+            o.inode = true
+            j += 1u64
+        } else if c == 'H' {
+            o.links = true
+            j += 1u64
+        } else if c == 'b' {
+            o.binary = true
+            j += 1u64
+        } else if c == 'B' {
+            o.bytes_mode = true
+            j += 1u64
+        } else if c == 'g' {
+            o.group = true
+            j += 1u64
+        } else if c == 'n' {
+            o.numeric = true
+            j += 1u64
+        } else if c == 'o' {
+            o.octal = true
+            j += 1u64
+        } else if c == 'm' {
+            o.time_field = .Modified
+            j += 1u64
+        } else if c == 'u' {
+            o.time_field = .Accessed
+            j += 1u64
+        } else if c == 'U' {
+            o.time_field = .Created
+            j += 1u64
+        } else if c == 'S' {
+            o.blocksize = true
+            j += 1u64
+        } else if c == 'L' || c == 'w' || c == 's' || c == 't' || c == 'I' {
+            if j + 1u64 < a.len() {
+                set_short_value(c, a[j + 1u64..a.len()].clone(), mut o, a[0u64..j + 1u64].clone())?
+                return i
+            }
+            let pair: (str, u64) = next_value(args, i, a[0u64..j + 1u64].clone())?
+            set_short_value(c, pair.0, mut o, a[0u64..j + 1u64].clone())?
+            return pair.1
+        } else {
+            let one: str = a[j..j + 1u64].clone()
+            fail Fault.Usage { msg: "beza: unknown option '-$one'" }
+        }
+    }
+    i
+}
+
+priv fn apply_long(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { Fault } {
+    if a == "--help" { fail Fault.Help }
+    else if a == "--version" { fail Fault.Version }
+    else if a == "--long" { o.long = true; i }
+    else if a == "--oneline" { o.oneline = true; i }
+    else if a == "--grid" { o.grid = true; i }
+    else if a == "--across" { o.across = true; i }
+    else if a == "--recurse" { o.recurse = true; i }
+    else if a == "--tree" { o.tree = true; i }
+    else if a == "--list-dirs" || a == "--treat-dirs-as-files" { o.list_dirs = true; i }
+    else if a == "--all" {
+        if o.all_count < 2u8 { o.all_count += 1u8 }
+        i
+    } else if a == "--almost-all" {
+        if o.all_count < 1u8 { o.all_count = 1u8 }
+        i
+    } else if a == "--only-dirs" { o.only_dirs = true; i }
+    else if a == "--only-files" { o.only_files = true; i }
+    else if a == "--show-symlinks" { o.show_symlinks = true; i }
+    else if a == "--no-symlinks" { o.no_symlinks = true; i }
+    else if a == "--group-directories-first" { o.group_dirs = .First; i }
+    else if a == "--group-directories-last" { o.group_dirs = .Last; i }
+    else if a == "--reverse" { o.reverse = true; i }
+    else if a == "--header" { o.header = true; i }
+    else if a == "--inode" { o.inode = true; i }
+    else if a == "--octal-permissions" { o.octal = true; i }
+    else if a == "--links" { o.links = true; i }
+    else if a == "--blocksize" { o.blocksize = true; i }
+    else if a == "--binary" { o.binary = true; i }
+    else if a == "--bytes" { o.bytes_mode = true; i }
+    else if a == "--group" { o.group = true; i }
+    else if a == "--numeric" { o.numeric = true; i }
+    else if a == "--modified" { o.time_field = .Modified; i }
+    else if a == "--accessed" { o.time_field = .Accessed; i }
+    else if a == "--changed" { o.time_field = .Changed; i }
+    else if a == "--created" { o.time_field = .Created; i }
+    else if a == "--no-permissions" { o.no_permissions = true; i }
+    else if a == "--no-filesize" { o.no_filesize = true; i }
+    else if a == "--no-user" { o.no_user = true; i }
+    else if a == "--no-time" { o.no_time = true; i }
+    else if a == "--dereference" { o.deref = true; i }
+    else if a == "--no-quotes" || a == "--short-nix" || a == "--no-git" || a == "--git" || a == "--git-ignore" || a == "--total-size" || a == "--no-icons" || a == "--no-color" || a == "--stdin" { i }
+    else if a == "--classify" {
+        if i < args.len() && is_when_word(args[i]) {
+            o.classify = parse_when(args[i], "--classify")?
+            i + 1u64
+        } else {
+            o.classify = .Always
+            i
+        }
+    } else if a.starts_with("--classify=") {
+        o.classify = parse_when(a[11u64..a.len()].clone(), "--classify")?
+        i
+    } else if a == "--icons" {
+        if i < args.len() && is_when_word(args[i]) {
+            o.icons = parse_when(args[i], "--icons")?
+            i + 1u64
+        } else {
+            o.icons = .Always
+            i
+        }
+    } else if a.starts_with("--icons=") {
+        o.icons = parse_when(a[8u64..a.len()].clone(), "--icons")?
+        i
+    } else if a == "--color" {
+        if i < args.len() && is_when_word(args[i]) {
+            o.color = parse_color_when(args[i])?
+            i + 1u64
+        } else {
+            o.color = .Always
+            i
+        }
+    } else if a.starts_with("--color=") {
+        o.color = parse_color_when(a[8u64..a.len()].clone())?
+        i
+    } else if a == "--level" || a == "--width" || a == "--sort" || a == "--time" || a == "--time-style" || a == "--ignore-glob" {
+        let pair: (str, u64) = next_value(args, i, a.clone())?
+        let val: str = pair.0
+        let ni: u64 = pair.1
+        if a == "--level" { o.level = .Some(parse_num(val, "--level")?) }
+        else if a == "--width" { o.width = .Some(parse_num(val, "--width")?) }
+        else if a == "--sort" { o.sort = parse_sort(val)? }
+        else if a == "--time" { o.time_field = parse_time(val)? }
+        else if a == "--time-style" { o.time_style = parse_time_style(val)? }
+        else { push_ignore_words(mut o, val) }
+        ni
+    } else if a.starts_with("--level=") {
+        o.level = .Some(parse_num(a[8u64..a.len()].clone(), "--level")?)
+        i
+    } else if a.starts_with("--width=") {
+        o.width = .Some(parse_num(a[8u64..a.len()].clone(), "--width")?)
+        i
+    } else if a.starts_with("--sort=") {
+        o.sort = parse_sort(a[7u64..a.len()].clone())?
+        i
+    } else if a.starts_with("--time=") {
+        o.time_field = parse_time(a[7u64..a.len()].clone())?
+        i
+    } else if a.starts_with("--time-style=") {
+        o.time_style = parse_time_style(a[13u64..a.len()].clone())?
+        i
+    } else if a.starts_with("--ignore-glob=") {
+        push_ignore_words(mut o, a[14u64..a.len()].clone())
+        i
+    } else if a.starts_with("--hyperlink") {
+        if a == "--hyperlink" && i < args.len() && is_when_word(args[i]) { i + 1u64 } else { i }
+    } else if a.starts_with("--color-scale") || a.starts_with("--absolute") || a.starts_with("--loc") || a.starts_with("--smart-group") || a.starts_with("--git-repos") || a.starts_with("--mounts") || a.starts_with("--extended") || a.starts_with("--context") || a.starts_with("--flags") || a.starts_with("--follow-symlinks") {
+        i
+    } else {
+        fail Fault.Usage { msg: "beza: unknown option '$a'" }
+    }
+}
+
+pub fn parse_args(args: Vec<str>) -> Options fails { Fault } {
+    let o: Options = Options {}
+    let after: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after && a == "--" {
+            after = true
+            i += 1u64
+            continue
+        }
+        if !after && a.starts_with("--") && a.len() > 2u64 {
+            i = apply_long(args.view_of(), a, i + 1u64, mut o)?
+            continue
+        }
+        if !after && a.len() > 1u64 && a.starts_with("-") && a != "-" {
+            i = apply_short(args.view_of(), a, i + 1u64, mut o)?
+            continue
+        }
+        o.paths.push(a)
+        i += 1u64
+    }
+    if o.paths.len() == 0u64 { o.paths.push(".".clone()) }
+    o
+}

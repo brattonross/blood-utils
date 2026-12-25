@@ -1,0 +1,146 @@
+namespace beza
+
+fn write_bytes(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out(bytes)?
+        true
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("beza: $path: $kind")
+            false
+        },
+    }
+}
+
+fn write_text(text: str) -> bool needs { std.sys.Stdio } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 1u64)
+    out.push_str(text)
+    write_bytes(out.view_of())
+}
+
+fn env_width(tty: bool) -> u64 needs { std.sys.Env, std.os.Libc } {
+    if std.sys.Env.var("COLUMNS") is .Some(s) {
+        let parsed: Option<u64> = try { .Some(std.text.parse_u64(s)?) } catch { _ => Option.None }
+        if parsed is .Some(w) { if w > 0u64 { return w } }
+    }
+    if tty {
+        let size: Option<std.sys.Winsize> = (try std.os.term_winsize(1i32)).ok()
+        if size is .Some(ws) {
+            if ws.cols > 0u16 { return ws.cols.to_u64() }
+        }
+    }
+    80u64
+}
+
+pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
+    let opts: Options = try {
+        parse_args(args)?
+    } catch {
+        Fault.Help => {
+            let ok: bool = write_text(HELP)
+            return if ok { 0u8 } else { 1u8 }
+        },
+        Fault.Version => {
+            let ok: bool = write_text("$VERSION\n")
+            return if ok { 0u8 } else { 1u8 }
+        },
+        Fault.Usage { msg } => {
+            std.sys.Stdio.eprintln(msg)
+            return 2u8
+        },
+    }
+    let tty: bool = std.sys.Stdio.is_tty(1)
+    let color_on: bool = opts.color.is_enabled(1)
+    let icons_on: bool = match opts.icons {
+        .Always => true,
+        .Auto => tty,
+        .Never => false,
+    }
+    let classify_on: bool = match opts.classify {
+        .Always => true,
+        .Auto => tty,
+        .Never => false,
+    }
+    let layout: Layout = match opts.layout() {
+        .Auto => if tty { .Grid } else { .OneLine },
+        other => other,
+    }
+    let width: u64 = if opts.width is .Some(w) {
+        if w > 0u64 { w } else { 80u64 }
+    } else {
+        env_width(tty)
+    }
+    let now_year: i32 = current_year()
+    let users: Map<u64, str> = load_user_map()
+    let groups: Map<u64, str> = load_group_map()
+    let ctx: RenderCtx = RenderCtx { color: color_on, icons: icons_on, classify: classify_on, width, now_year, users, groups }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let file_entries: Vec<Entry> = Vec.new()
+    let dir_paths: Vec<str> = Vec.new()
+    let had_error: bool = false
+    for i in 0..opts.paths.len() {
+        let p: str = opts.paths[i].clone()
+        let st: Option<std.sys.CStat> = try {
+            .Some(std.os.lstat(p)?)
+        } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("beza: $p: ${(std.os.Errno { code }).message()}")
+                had_error = true
+                Option.None
+            },
+        }
+        if st is .Some(raw) {
+            let kind: Kind = mode_kind(std.sys.stat_mode(raw))
+            if (kind is .Dir) && !opts.list_dirs {
+                dir_paths.push(p)
+            } else {
+                let maybe: Option<Entry> = try {
+                    .Some(load_entry(p, p, true)?)
+                } catch {
+                    std.os.Errno { code } => {
+                        std.sys.Stdio.eprintln("beza: $p: ${(std.os.Errno { code }).message()}")
+                        had_error = true
+                        Option.None
+                    },
+                }
+                if maybe is .Some(e) { file_entries.push(e) }
+            }
+        }
+    }
+    if file_entries.len() > 0u64 {
+        if layout is .Tree {
+            let rendered: std.bytes.Bytes = render_oneline(file_entries.view_of(), opts, ctx)
+            append_bytes(mut out, rendered)
+        } else {
+            let rendered: std.bytes.Bytes = render_entries(file_entries.view_of(), opts, ctx, layout)
+            append_bytes(mut out, rendered)
+        }
+    }
+    if dir_paths.len() > 0u64 {
+        let multiple: bool = dir_paths.len() > 1u64 || file_entries.len() > 0u64
+        if layout is .Tree {
+            for i in 0..dir_paths.len() {
+                if file_entries.len() > 0u64 || i > 0u64 { out.push_byte('\n') }
+                let more: bool = append_tree(mut out, dir_paths[i], dir_paths[i], opts, ctx)
+                if more { had_error = true }
+            }
+        } else {
+            for i in 0..dir_paths.len() {
+                if multiple && (file_entries.len() > 0u64 || i > 0u64) { out.push_byte('\n') }
+                let more: bool = append_dir_block(mut out, dir_paths[i], 1u64, multiple, opts, ctx, layout)
+                if more { had_error = true }
+            }
+        }
+    }
+    let ok: bool = write_bytes(out.view_of())
+    if !ok { return 1u8 }
+    if had_error { 1u8 } else { 0u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        std.sys.Process.ignore_sigpipe()
+        let args: Vec<str> = std.os.args()
+        run_args(args)
+    }
+}

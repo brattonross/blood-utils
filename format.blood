@@ -1,0 +1,281 @@
+namespace beza
+
+@derive(Copy, std.Eq)
+pub enum Kind {
+    File,
+    Dir,
+    Symlink,
+    Fifo,
+    Socket,
+    Block,
+    Char,
+    Other,
+}
+
+pub fn mode_kind(mode: u16) -> Kind {
+    let fmt: u16 = mode & 61440u16
+    if fmt == 32768u16 { .File }
+    else if fmt == 16384u16 { .Dir }
+    else if fmt == 40960u16 { .Symlink }
+    else if fmt == 4096u16 { .Fifo }
+    else if fmt == 49152u16 { .Socket }
+    else if fmt == 24576u16 { .Block }
+    else if fmt == 8192u16 { .Char }
+    else { .Other }
+}
+
+pub fn is_exec_mode(mode: u16) -> bool {
+    (mode_kind(mode) is Kind.File) && (mode & 73u16) != 0u16
+}
+
+pub fn is_dir_mode(mode: u16) -> bool { mode_kind(mode) is Kind.Dir }
+
+pub fn type_char(mode: u16) -> u8 {
+    match mode_kind(mode) {
+        .File => '.',
+        .Dir => 'd',
+        .Symlink => 'l',
+        .Fifo => 'p',
+        .Socket => 's',
+        .Block => 'b',
+        .Char => 'c',
+        .Other => '?',
+    }
+}
+
+/// eza-style type and permission color for a mode word.
+pub fn kind_code(mode: u16) -> str {
+    match mode_kind(mode) {
+        .File => if is_exec_mode(mode) { "1;32" } else { "" },
+        .Dir => "1;34",
+        .Symlink => "36",
+        .Fifo => "33",
+        .Socket => "1;35",
+        .Block | .Char => "1;33",
+        .Other => "1;33",
+    }
+}
+
+pub fn push_ansi(mut out: std.bytes.Bytes, color: bool, code: str, text: str) {
+    if color && code.len() > 0u64 {
+        out.push_str("\x1b[")
+        out.push_str(code)
+        out.push_byte('m')
+        out.push_str(text)
+        out.push_str("\x1b[0m")
+    } else {
+        out.push_str(text)
+    }
+}
+
+fn push_perm_char(mut out: std.bytes.Bytes, color: bool, ch: u8, code: str) {
+    if color && code.len() > 0u64 {
+        out.push_str("\x1b[")
+        out.push_str(code)
+        out.push_byte('m')
+        out.push_byte(ch)
+        out.push_str("\x1b[0m")
+    } else {
+        out.push_byte(ch)
+    }
+}
+
+pub fn push_permissions(mut out: std.bytes.Bytes, mode: u16, color: bool) {
+    push_perm_char(mut out, color, type_char(mode), kind_code(mode))
+    let setuid: bool = (mode & 2048u16) != 0u16
+    let setgid: bool = (mode & 1024u16) != 0u16
+    let sticky: bool = (mode & 512u16) != 0u16
+    let r0: bool = (mode & 256u16) != 0u16
+    let w0: bool = (mode & 128u16) != 0u16
+    let x0: bool = (mode & 64u16) != 0u16
+    let r1: bool = (mode & 32u16) != 0u16
+    let w1: bool = (mode & 16u16) != 0u16
+    let x1: bool = (mode & 8u16) != 0u16
+    let r2: bool = (mode & 4u16) != 0u16
+    let w2: bool = (mode & 2u16) != 0u16
+    let x2: bool = (mode & 1u16) != 0u16
+    push_perm_char(mut out, color, if r0 { 'r' } else { '-' }, if r0 { "33" } else { "90" })
+    push_perm_char(mut out, color, if w0 { 'w' } else { '-' }, if w0 { "31" } else { "90" })
+    if setuid {
+        push_perm_char(mut out, color, if x0 { 's' } else { 'S' }, if x0 { "32" } else { "31" })
+    } else {
+        push_perm_char(mut out, color, if x0 { 'x' } else { '-' }, if x0 { "32" } else { "90" })
+    }
+    push_perm_char(mut out, color, if r1 { 'r' } else { '-' }, if r1 { "33" } else { "90" })
+    push_perm_char(mut out, color, if w1 { 'w' } else { '-' }, if w1 { "31" } else { "90" })
+    if setgid {
+        push_perm_char(mut out, color, if x1 { 's' } else { 'S' }, if x1 { "32" } else { "31" })
+    } else {
+        push_perm_char(mut out, color, if x1 { 'x' } else { '-' }, if x1 { "32" } else { "90" })
+    }
+    push_perm_char(mut out, color, if r2 { 'r' } else { '-' }, if r2 { "33" } else { "90" })
+    push_perm_char(mut out, color, if w2 { 'w' } else { '-' }, if w2 { "31" } else { "90" })
+    if sticky {
+        push_perm_char(mut out, color, if x2 { 't' } else { 'T' }, if x2 { "32" } else { "31" })
+    } else {
+        push_perm_char(mut out, color, if x2 { 'x' } else { '-' }, if x2 { "32" } else { "90" })
+    }
+}
+
+pub fn perms_text(mode: u16) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    push_permissions(mut out, mode, false)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn octal_text(mode: u16) -> str {
+    let digits: str = "01234567"
+    let v: u64 = (mode & 4095u16).to_u64()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64)
+    out.push_byte(digits.byte((v >> 9u64) & 7u64))
+    out.push_byte(digits.byte((v >> 6u64) & 7u64))
+    out.push_byte(digits.byte((v >> 3u64) & 7u64))
+    out.push_byte(digits.byte(v & 7u64))
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn size_text(n: u64, binary: bool, raw_bytes: bool) -> str {
+    if raw_bytes {
+        return grouped_decimal(n)
+    }
+    let base: u64 = if binary { 1024u64 } else { 1000u64 }
+    if n < base { return "${n}" }
+    let div: u64 = base
+    let unit: u64 = 0u64
+    while unit < 6u64 && n / div >= base {
+        div *= base
+        unit += 1u64
+    }
+    let whole: u64 = n / div
+    let rem: u64 = n % div
+    let suffix: str = if binary { "KMGTPE" } else { "kMGTPE" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    if whole < 10u64 {
+        let tenth: u64 = (rem * 10u64 + div / 2u64) / div
+        if tenth >= 10u64 {
+            out.push_u64(whole + 1u64)
+            out.push_byte('.')
+            out.push_byte('0')
+        } else {
+            out.push_u64(whole)
+            out.push_byte('.')
+            out.push_u64(tenth)
+        }
+    } else {
+        let rounded: u64 = whole + (if (rem * 2u64) >= div { 1u64 } else { 0u64 })
+        out.push_u64(rounded)
+    }
+    out.push_byte(suffix.byte(unit))
+    if binary { out.push_byte('i') }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn grouped_decimal(n: u64) -> str {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    raw.push_u64(n)
+    let s: [u8] = raw.view_of()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + s.len() / 3u64)
+    let first: u64 = if s.len() % 3u64 == 0u64 { 3u64 } else { s.len() % 3u64 }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if i >= first && i > 0u64 && (i - first) % 3u64 == 0u64 { out.push_byte(',') }
+        out.push_byte(s[i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn to_datetime(ns: i64) -> std.time.DateTime needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns }
+    try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+}
+
+pub fn current_year() -> i32 needs { std.sys.Clock } {
+    let now: i64 = std.sys.Clock.wall().ns
+    let dt: std.time.DateTime = to_datetime(now)
+    dt.date.year
+}
+
+pub fn format_time(ns: i64, style: TimeStyle, now_year: i32) -> str needs { std.sys.Clock } {
+    let dt: std.time.DateTime = to_datetime(ns)
+    if style is .LongIso {
+        std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+    } else if dt.date.year == now_year {
+        std.time.format_civil(dt, "%e %b %H:%M")
+    } else {
+        std.time.format_civil(dt, "%e %b  %Y")
+    }
+}
+
+pub fn parse_id_map(text: str, name_col: u64, id_col: u64) -> Map<u64, str> {
+    let out: Map<u64, str> = Map.new()
+    for line in text.lines() {
+        let parts: Vec<str> = line.split(":")
+        if parts.len() > id_col && name_col < parts.len() {
+            let parsed: Option<u64> = try { .Some(std.text.parse_u64(parts[id_col])?) } catch { _ => Option.None }
+            if parsed is .Some(id) { if !out.contains(id) { out.insert(id, parts[name_col].clone()) } }
+        }
+    }
+    out
+}
+
+pub fn load_user_map() -> Map<u64, str> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("/etc/passwd") catch {
+        _ => "",
+    }
+    parse_id_map(text, 0u64, 2u64)
+}
+
+pub fn load_group_map() -> Map<u64, str> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("/etc/group") catch {
+        _ => "",
+    }
+    parse_id_map(text, 0u64, 2u64)
+}
+
+pub fn extension_of(name: str) -> str {
+    let base_start: u64 = for i in 0..name.len() {
+        if name.byte(i) == '/' { break i + 1u64 }
+    } else { 0u64 }
+    let dot: u64 = name.len()
+    for i in base_start..name.len() {
+        if name.byte(i) == '.' { dot = i }
+    }
+    if dot >= name.len() || dot == base_start { "" } else { name[dot + 1u64..name.len()].clone() }
+}
+
+pub fn icon_for(name: str, mode: u16) -> str {
+    let kind: Kind = mode_kind(mode)
+    if kind is .Dir { return "\u{f07b} " }
+    if kind is .Symlink { return "\u{f0c1} " }
+    if kind is .Socket { return "\u{f1e6} " }
+    if kind is .Fifo { return "\u{f0c1} " }
+    if is_exec_mode(mode) { return "\u{f489} " }
+    let ext: str = extension_of(name)
+    if ext.len() == 0u64 { return "\u{f15b} " }
+    let e: str = std.text.ascii_lower_str(ext)
+    if e == "rs" { return "\u{e7a8} " }
+    if e == "go" { return "\u{e627} " }
+    if e == "py" { return "\u{e73c} " }
+    if e == "js" || e == "mjs" || e == "cjs" { return "\u{e74e} " }
+    if e == "ts" || e == "tsx" { return "\u{e628} " }
+    if e == "zig" { return "\u{e6a9} " }
+    if e == "c" || e == "h" || e == "cpp" || e == "cc" || e == "hpp" { return "\u{e61e} " }
+    if e == "html" { return "\u{e736} " }
+    if e == "css" { return "\u{e749} " }
+    if e == "json" { return "\u{e60b} " }
+    if e == "toml" { return "\u{e6b2} " }
+    if e == "yaml" || e == "yml" { return "\u{f481} " }
+    if e == "md" || e == "markdown" { return "\u{f48a} " }
+    if e == "txt" || e == "text" { return "\u{f15c} " }
+    if e == "sh" || e == "fish" || e == "zsh" || e == "bash" { return "\u{f489} " }
+    if e == "lua" { return "\u{e620} " }
+    if e == "png" || e == "jpg" || e == "jpeg" || e == "gif" || e == "webp" || e == "svg" || e == "bmp" || e == "ico" { return "\u{f1c5} " }
+    if e == "mp3" || e == "flac" || e == "wav" || e == "ogg" || e == "opus" || e == "m4a" { return "\u{f001} " }
+    if e == "mp4" || e == "mkv" || e == "mov" || e == "webm" || e == "avi" { return "\u{f03d} " }
+    if e == "pdf" { return "\u{f1c1} " }
+    if e == "zip" || e == "tar" || e == "gz" || e == "xz" || e == "zst" || e == "7z" || e == "rar" || e == "bz2" { return "\u{f410} " }
+    if e == "lock" { return "\u{f023} " }
+    if e == "blood" { return "\u{f0fc} " }
+    "\u{f15b} "
+}

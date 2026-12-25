@@ -1,0 +1,463 @@
+namespace beza
+
+pub struct RenderCtx {
+    color: bool,
+    icons: bool,
+    classify: bool,
+    width: u64,
+    now_year: i32,
+    users: Map<u64, str>,
+    groups: Map<u64, str>,
+}
+
+fn spaces(mut out: std.bytes.Bytes, n: u64) {
+    for _ in 0..n { out.push_byte(' ') }
+}
+
+pub fn classify_marker(mode: u16) -> str {
+    match mode_kind(mode) {
+        .Dir => "/",
+        .Symlink => "@",
+        .Fifo => "|",
+        .Socket => "=",
+        .Block | .Char => "%",
+        .File => if is_exec_mode(mode) { "*" } else { "" },
+        .Other => "",
+    }
+}
+
+pub fn plain_name(e: Entry, ctx: RenderCtx, opts: Options, include_target: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(e.name.len() + 16u64)
+    if ctx.icons { out.push_str(icon_for(e.name, e.mode)) }
+    out.push_str(e.name)
+    if ctx.classify { out.push_str(classify_marker(e.mode)) }
+    if include_target {
+        if e.link_target is .Some(t) {
+            out.push_str(" -> ")
+            out.push_str(t)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn push_entry_name(mut out: std.bytes.Bytes, e: Entry, ctx: RenderCtx, opts: Options, include_target: bool) {
+    let color: bool = ctx.color
+    let code: str = kind_code(e.mode)
+    if ctx.icons { push_ansi(mut out, color, code, icon_for(e.name, e.mode)) }
+    push_ansi(mut out, color, code, e.name)
+    if ctx.classify {
+        let mark: str = classify_marker(e.mode)
+        if mark.len() > 0u64 { push_ansi(mut out, color, code, mark) }
+    }
+    if include_target {
+        if e.link_target is .Some(t) {
+            push_ansi(mut out, color, "1;90", " -> ")
+            out.push_str(t)
+        }
+    }
+}
+
+fn push_padded(mut out: std.bytes.Bytes, text: str, width: u64, right: bool, color: bool, code: str) {
+    let w: u64 = text.str_width()
+    let pad: u64 = if width > w { width - w } else { 0u64 }
+    if right { spaces(mut out, pad) }
+    push_ansi(mut out, color, code, text)
+    if !right { spaces(mut out, pad) }
+}
+
+fn size_cell(e: Entry, opts: Options) -> str {
+    if opts.blocksize {
+        if e.kind is .File { return size_text(e.blocks, opts.binary, opts.bytes_mode) }
+        return "-"
+    }
+    if e.kind is .File { size_text(e.size, opts.binary, opts.bytes_mode) } else { "-" }
+}
+
+fn time_cell(e: Entry, opts: Options, now_year: i32) -> str needs { std.sys.Clock } {
+    match e.time_ns(opts.time_field) {
+        .Some(ns) => format_time(ns, opts.time_style, now_year),
+        .None => "-",
+    }
+}
+
+fn user_cell(e: Entry, opts: Options, ctx: RenderCtx) -> str {
+    if opts.numeric { return "${e.uid}" }
+    ctx.users.get_cloned(e.uid.to_u64()) ?? "${e.uid}"
+}
+
+fn group_cell(e: Entry, opts: Options, ctx: RenderCtx) -> str {
+    if opts.numeric { return "${e.gid}" }
+    ctx.groups.get_cloned(e.gid.to_u64()) ?? "${e.gid}"
+}
+
+fn time_header(opts: Options) -> str {
+    if opts.time_field is .Accessed { "Date Accessed" }
+    else if opts.time_field is .Changed { "Date Changed" }
+    else if opts.time_field is .Created { "Date Created" }
+    else { "Date Modified" }
+}
+
+pub fn render_long(entries: [Entry], opts: Options, ctx: RenderCtx) -> std.bytes.Bytes needs { std.sys.Clock } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(entries.len() * 64u64 + 32u64)
+    let n: u64 = entries.len()
+    let sizes: Vec<str> = Vec.with_capacity(n)
+    let users: Vec<str> = Vec.with_capacity(n)
+    let groups: Vec<str> = Vec.with_capacity(n)
+    let dates: Vec<str> = if opts.no_time { Vec.with_capacity(0u64) } else { Vec.with_capacity(n) }
+    let inodes: Vec<str> = Vec.with_capacity(n)
+    let links: Vec<str> = Vec.with_capacity(n)
+    let octals: Vec<str> = Vec.with_capacity(n)
+    let size_w: u64 = if opts.header && !opts.no_filesize { "Size".len() } else { 0u64 }
+    let user_w: u64 = if opts.header && !opts.no_user { "User".len() } else { 0u64 }
+    let group_w: u64 = if opts.header && opts.group { "Group".len() } else { 0u64 }
+    let date_w: u64 = if opts.header && !opts.no_time { time_header(opts).len() } else { 0u64 }
+    let inode_w: u64 = if opts.header && opts.inode { "Inode".len() } else { 0u64 }
+    let link_w: u64 = if opts.header && opts.links { "Links".len() } else { 0u64 }
+    let octal_w: u64 = if opts.header && opts.octal { "Octal".len() } else { 0u64 }
+    for i in 0..n {
+        let e: Entry = entries[i]
+        let s: str = size_cell(e, opts)
+        let sw: u64 = s.str_width()
+        if sw > size_w { size_w = sw }
+        sizes.push(s)
+        let u: str = user_cell(e, opts, ctx)
+        let uw: u64 = u.str_width()
+        if uw > user_w { user_w = uw }
+        users.push(u)
+        let g: str = group_cell(e, opts, ctx)
+        let gw: u64 = g.str_width()
+        if gw > group_w { group_w = gw }
+        groups.push(g)
+        if !opts.no_time {
+            let d: str = time_cell(e, opts, ctx.now_year)
+            let dw: u64 = d.str_width()
+            if dw > date_w { date_w = dw }
+            dates.push(d)
+        }
+        let ino: str = "${e.inode}"
+        let iw: u64 = ino.str_width()
+        if iw > inode_w { inode_w = iw }
+        inodes.push(ino)
+        let lk: str = "${e.nlink}"
+        let lw: u64 = lk.str_width()
+        if lw > link_w { link_w = lw }
+        links.push(lk)
+        let oc: str = octal_text(e.mode)
+        let ow: u64 = oc.str_width()
+        if ow > octal_w { octal_w = ow }
+        octals.push(oc)
+    }
+    if opts.header {
+        let first: bool = true
+        if opts.inode {
+            push_padded(mut out, "Inode", inode_w, true, false, "")
+            first = false
+        }
+        if !opts.no_permissions {
+            if !first { out.push_byte(' ') }
+            out.push_str("Permissions")
+            first = false
+        }
+        if opts.octal {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, "Octal", octal_w, true, false, "")
+            first = false
+        }
+        if !opts.no_filesize {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, "Size", size_w, true, false, "")
+            first = false
+        }
+        if opts.links {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, "Links", link_w, true, false, "")
+            first = false
+        }
+        if !opts.no_user {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, "User", user_w, false, false, "")
+            first = false
+        }
+        if opts.group {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, "Group", group_w, false, false, "")
+            first = false
+        }
+        if !opts.no_time {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, time_header(opts), date_w, false, false, "")
+            first = false
+        }
+        if !first { out.push_byte(' ') }
+        out.push_str("Name\n")
+    }
+    for i in 0..n {
+        let e: Entry = entries[i]
+        let color: bool = ctx.color
+        let first: bool = true
+        if opts.inode {
+            push_padded(mut out, inodes[i], inode_w, true, false, "")
+            first = false
+        }
+        if !opts.no_permissions {
+            if !first { out.push_byte(' ') }
+            push_permissions(mut out, e.mode, color)
+            first = false
+        }
+        if opts.octal {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, octals[i], octal_w, true, false, "")
+            first = false
+        }
+        if !opts.no_filesize {
+            if !first { out.push_byte(' ') }
+            let code: str = if sizes[i] == "-" { "1;90" } else { "32" }
+            push_padded(mut out, sizes[i], size_w, true, color, code)
+            first = false
+        }
+        if opts.links {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, links[i], link_w, true, color, "1;90")
+            first = false
+        }
+        if !opts.no_user {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, users[i], user_w, false, color, "1;33")
+            first = false
+        }
+        if opts.group {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, groups[i], group_w, false, color, "1;33")
+            first = false
+        }
+        if !opts.no_time {
+            if !first { out.push_byte(' ') }
+            push_padded(mut out, dates[i], date_w, false, color, "34")
+            first = false
+        }
+        if !first { out.push_byte(' ') }
+        push_entry_name(mut out, e, ctx, opts, true)
+        out.push_byte('\n')
+    }
+    out
+}
+
+pub fn render_oneline(entries: [Entry], opts: Options, ctx: RenderCtx) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(entries.len() * 32u64)
+    for e in entries {
+        push_entry_name(mut out, e, ctx, opts, true)
+        out.push_byte('\n')
+    }
+    out
+}
+
+fn col_width_down(plain: [str], start: u64, end: u64) -> u64 {
+    let w: u64 = 0u64
+    for i in start..end {
+        let sw: u64 = plain[i].str_width()
+        if sw > w { w = sw }
+    }
+    w
+}
+
+pub fn render_grid(entries: [Entry], opts: Options, ctx: RenderCtx) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(entries.len() * 32u64)
+    let n: u64 = entries.len()
+    if n == 0u64 { return out }
+    let width: u64 = if ctx.width > 0u64 { ctx.width } else { 80u64 }
+    let plain: Vec<str> = Vec.with_capacity(n)
+    for e in entries { plain.push(plain_name(e, ctx, opts, false)) }
+    let best_cols: u64 = 1u64
+    let best_rows: u64 = n
+    let candidate: u64 = n
+    while candidate >= 1u64 {
+        let rows: u64 = (n + candidate - 1u64) / candidate
+        if opts.across {
+            let total: u64 = 0u64
+            for j in 0..candidate {
+                let cw: u64 = 0u64
+                let r: u64 = 0u64
+                while r < rows {
+                    let idx: u64 = r * candidate + j
+                    if idx < n {
+                        let sw: u64 = plain[idx].str_width()
+                        if sw > cw { cw = sw }
+                    }
+                    r += 1u64
+                }
+                total += cw
+                if j + 1u64 < candidate { total += 2u64 }
+            }
+            if total <= width {
+                best_cols = candidate
+                best_rows = rows
+                break
+            }
+        } else {
+            let eff: u64 = (n + rows - 1u64) / rows
+            let total: u64 = 0u64
+            for j in 0..eff {
+                let start: u64 = j * rows
+                let end: u64 = if start + rows < n { start + rows } else { n }
+                total += col_width_down(plain.view_of(), start, end)
+                if j + 1u64 < eff { total += 2u64 }
+            }
+            if total <= width {
+                best_cols = eff
+                best_rows = rows
+                break
+            }
+        }
+        candidate -= 1u64
+    }
+    let cols: u64 = best_cols
+    let rows: u64 = best_rows
+    if opts.across {
+        for r in 0..rows {
+            let last_j: u64 = 0u64
+            let has: bool = false
+            for j in 0..cols {
+                if r * cols + j < n { last_j = j; has = true }
+            }
+            if !has { continue }
+            for j in 0..=last_j {
+                let idx: u64 = r * cols + j
+                if idx >= n { continue }
+                push_entry_name(mut out, entries[idx], ctx, opts, false)
+                if j < last_j {
+                    let idx2: u64 = idx
+                    let w: u64 = plain[idx2].str_width()
+                    let cw: u64 = w
+                    let rr: u64 = 0u64
+                    while rr < rows {
+                        let k: u64 = rr * cols + j
+                        if k < n {
+                            let kw: u64 = plain[k].str_width()
+                            if kw > cw { cw = kw }
+                        }
+                        rr += 1u64
+                    }
+                    if cw > w { spaces(mut out, cw - w) }
+                    spaces(mut out, 2u64)
+                }
+            }
+            out.push_byte('\n')
+        }
+    } else {
+        for r in 0..rows {
+            let last_j: u64 = 0u64
+            let has: bool = false
+            for j in 0..cols {
+                if j * rows + r < n { last_j = j; has = true }
+            }
+            if !has { continue }
+            for j in 0..=last_j {
+                let idx: u64 = j * rows + r
+                if idx >= n { continue }
+                push_entry_name(mut out, entries[idx], ctx, opts, false)
+                if j < last_j {
+                    let start: u64 = j * rows
+                    let end: u64 = if start + rows < n { start + rows } else { n }
+                    let cw: u64 = col_width_down(plain.view_of(), start, end)
+                    let w: u64 = plain[idx].str_width()
+                    if cw > w { spaces(mut out, cw - w) }
+                    spaces(mut out, 2u64)
+                }
+            }
+            out.push_byte('\n')
+        }
+    }
+    out
+}
+
+pub fn render_entries(entries: [Entry], opts: Options, ctx: RenderCtx, layout: Layout) -> std.bytes.Bytes needs { std.sys.Clock } {
+    if layout is .Long { render_long(entries, opts, ctx) }
+    else if layout is .Grid { render_grid(entries, opts, ctx) }
+    else { render_oneline(entries, opts, ctx) }
+}
+
+pub fn append_bytes(mut out: std.bytes.Bytes, bytes: std.bytes.Bytes) {
+    out.push_bytes(bytes.view_of())
+}
+
+pub fn append_dir_block(
+    mut out: std.bytes.Bytes,
+    dir: str,
+    depth: u64,
+    show_header: bool,
+    opts: Options,
+    ctx: RenderCtx,
+    layout: Layout,
+) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
+    let had_error: bool = false
+    if show_header {
+        out.push_str(dir)
+        out.push_str(":\n")
+    }
+    let (entries, err): (Vec<Entry>, bool) = list_dir(dir, opts)
+    if err { had_error = true }
+    let rendered: std.bytes.Bytes = render_entries(entries.view_of(), opts, ctx, layout)
+    append_bytes(mut out, rendered)
+    if opts.recurse && !(opts.list_dirs) {
+        for e in entries {
+            if e.kind is .Dir {
+                let can_go: bool = match opts.level {
+                    .Some(limit) => depth < limit,
+                    .None => true,
+                }
+                if can_go {
+                    out.push_byte('\n')
+                    let more: bool = append_dir_block(mut out, e.path, depth + 1u64, true, opts, ctx, layout)
+                    if more { had_error = true }
+                }
+            }
+        }
+    }
+    had_error
+}
+
+fn append_tree_children(
+    mut out: std.bytes.Bytes,
+    path: str,
+    prefix: str,
+    depth: u64,
+    opts: Options,
+    ctx: RenderCtx,
+) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let had_error: bool = false
+    let (entries, err): (Vec<Entry>, bool) = list_dir(path, opts)
+    if err { had_error = true }
+    let n: u64 = entries.len()
+    for i in 0..n {
+        let e: Entry = entries[i]
+        let last: bool = i + 1u64 == n
+        out.push_str(prefix)
+        if last { out.push_str("└── ") } else { out.push_str("├── ") }
+        push_entry_name(mut out, e, ctx, opts, true)
+        out.push_byte('\n')
+        if e.kind is .Dir {
+            let can_go: bool = match opts.level {
+                .Some(limit) => depth < limit,
+                .None => true,
+            }
+            if can_go {
+                let next_prefix: str = if last { "$prefix    " } else { "$prefix│   " }
+                let more: bool = append_tree_children(mut out, e.path, next_prefix, depth + 1u64, opts, ctx)
+                if more { had_error = true }
+            }
+        }
+    }
+    had_error
+}
+
+pub fn append_tree(
+    mut out: std.bytes.Bytes,
+    label: str,
+    path: str,
+    opts: Options,
+    ctx: RenderCtx,
+) -> bool needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    out.push_str(label)
+    out.push_byte('\n')
+    append_tree_children(mut out, path, "", 1u64, opts, ctx)
+}

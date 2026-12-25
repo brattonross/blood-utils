@@ -1,0 +1,186 @@
+namespace beza
+
+pub struct Entry {
+    name: str,
+    path: str,
+    mode: u16,
+    kind: Kind,
+    size: u64,
+    inode: u64,
+    blocks: u64,
+    nlink: u64,
+    uid: u32,
+    gid: u32,
+    mtime_ns: i64,
+    atime_ns: i64,
+    ctime_ns: i64,
+    birth_ns: Option<i64>,
+    link_target: Option<str>,
+}
+
+fn clamp_timespec(ts: std.os.Timespec) -> i64 {
+    if ts.sec > 9_000_000_000i64 { return std.i64.MAX }
+    if ts.sec < -9_000_000_000i64 { return std.i64.MIN }
+    ts.sec * 1_000_000_000i64 + ts.nsec
+}
+
+pub fn load_entry(name: str, path: str, want_target: bool) -> Entry needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let st: std.sys.CStat = std.os.lstat(path)?
+    let mode: u16 = std.sys.stat_mode(st)
+    let kind: Kind = mode_kind(mode)
+    let raw_size: i64 = std.sys.stat_size(st)
+    let size: u64 = if raw_size > 0i64 { raw_size.to_u64() } else { 0u64 }
+    let raw_blocks: i64 = std.sys.stat_blocks(st)
+    let blocks: u64 = if raw_blocks > 0i64 { raw_blocks.to_u64() * 512u64 } else { 0u64 }
+    let mtime_ns: i64 = clamp_timespec(std.sys.stat_mtime(st))
+    let atime_ns: i64 = clamp_timespec(std.sys.stat_atime(st))
+    let ctime_ns: i64 = clamp_timespec(std.sys.stat_ctime(st))
+    let birth_ns: Option<i64> = match std.sys.stat_birth(st) {
+        .Some(ts) => .Some(clamp_timespec(ts)),
+        .None => .None,
+    }
+    let link_target: Option<str> = if (kind is .Symlink) && want_target {
+        try { Option.Some(std.sys.Fs.read_link(path)?) } catch { std.sys.IoError { .. } => Option.None }
+    } else {
+        Option.None
+    }
+    Entry {
+        name: name.clone(),
+        path: path.clone(),
+        mode,
+        kind,
+        size,
+        inode: std.sys.stat_ino(st),
+        blocks,
+        nlink: std.sys.stat_nlink(st),
+        uid: std.sys.stat_uid(st),
+        gid: std.sys.stat_gid(st),
+        mtime_ns,
+        atime_ns,
+        ctime_ns,
+        birth_ns,
+        link_target,
+    }
+}
+
+pub fn Entry.time_ns(e: Entry, field: TimeField) -> Option<i64> {
+    match field {
+        .Modified => .Some(e.mtime_ns),
+        .Accessed => .Some(e.atime_ns),
+        .Changed => .Some(e.ctime_ns),
+        .Created => e.birth_ns,
+    }
+}
+
+fn glob_match(pat: str, name: str) -> bool {
+    let pi: u64 = 0u64
+    let ni: u64 = 0u64
+    let star: Option<u64> = Option.None
+    let mark: u64 = 0u64
+    while ni < name.len() {
+        if pi < pat.len() && (pat.byte(pi) == '?' || pat.byte(pi) == name.byte(ni)) {
+            pi += 1u64
+            ni += 1u64
+        } else if pi < pat.len() && pat.byte(pi) == '*' {
+            star = .Some(pi)
+            pi += 1u64
+            mark = ni
+        } else if star is .Some(s) {
+            mark += 1u64
+            ni = mark
+            pi = s + 1u64
+        } else {
+            return false
+        }
+    }
+    while pi < pat.len() && pat.byte(pi) == '*' { pi += 1u64 }
+    pi == pat.len()
+}
+
+pub fn ignored(name: str, globs: [str]) -> bool {
+    for pat in globs { if glob_match(pat, name) { return true } }
+    false
+}
+
+pub fn list_dir(dir: str, opts: Options) -> (Vec<Entry>, bool) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let entries: Vec<Entry> = Vec.new()
+    let listed: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("beza: $path: $kind")
+            return (entries, true)
+        },
+    }
+    let had_error: bool = false
+    for de in listed {
+        let name: str = de.name.clone()
+        if !opts.include_hidden() && name.len() > 0u64 && name.byte(0u64) == '.' { continue }
+        if opts.no_symlinks && de.kind is .Symlink { continue }
+        if opts.only_dirs && !(de.kind is .Dir) && !(opts.show_symlinks && de.kind is .Symlink) { continue }
+        if opts.only_files && !(de.kind is .File) && !(opts.show_symlinks && de.kind is .Symlink) { continue }
+        if ignored(name, opts.ignore_globs.view_of()) { continue }
+        let path: str = std.path.join(dir, name)
+        let got: Option<Entry> = try {
+            .Some(load_entry(name, path, true)?)
+        } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("beza: $path: ${(std.os.Errno { code }).message()}")
+                had_error = true
+                Option.None
+            },
+        }
+        if got is .Some(e) { entries.push(e) }
+    }
+    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering { compare_entries(a, b, opts) })
+    (entries, had_error)
+}
+
+fn cmp_ci(a: str, b: str) -> std.Ordering {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        let x: u8 = std.text.ascii_lower(a.byte(i))
+        let y: u8 = std.text.ascii_lower(b.byte(i))
+        if x < y { return .Less }
+        if x > y { return .Greater }
+    }
+    a.len().cmp(b.len())
+}
+
+fn kind_rank(k: Kind) -> u64 {
+    match k {
+        .Dir => 0u64,
+        .File => 1u64,
+        .Symlink => 2u64,
+        .Fifo => 3u64,
+        .Socket => 4u64,
+        .Block => 5u64,
+        .Char => 6u64,
+        .Other => 7u64,
+    }
+}
+
+pub fn compare_entries(a: Entry, b: Entry, opts: Options) -> std.Ordering {
+    if opts.group_dirs is .First {
+        if (a.kind is .Dir) && !(b.kind is .Dir) { return .Less }
+        if !(a.kind is .Dir) && (b.kind is .Dir) { return .Greater }
+    } else if opts.group_dirs is .Last {
+        if (a.kind is .Dir) && !(b.kind is .Dir) { return .Greater }
+        if !(a.kind is .Dir) && (b.kind is .Dir) { return .Less }
+    }
+    let raw: std.Ordering = match opts.sort {
+        .Name => cmp_ci(a.name, b.name).then(a.name.cmp(b.name)),
+        .NameCase => a.name.cmp(b.name),
+        .Ext => cmp_ci(extension_of(a.name), extension_of(b.name)).then(cmp_ci(a.name, b.name)),
+        .Size => a.size.cmp(b.size).then(cmp_ci(a.name, b.name)),
+        .Modified => {
+            let ta: i64 = a.time_ns(opts.time_field) ?? 0i64
+            let tb: i64 = b.time_ns(opts.time_field) ?? 0i64
+            ta.cmp(tb).then(cmp_ci(a.name, b.name))
+        },
+        .Inode => a.inode.cmp(b.inode),
+        .Type => kind_rank(a.kind).cmp(kind_rank(b.kind)).then(cmp_ci(a.name, b.name)),
+        .None => .Equal,
+    }
+    if opts.reverse { raw.reverse() } else { raw }
+}

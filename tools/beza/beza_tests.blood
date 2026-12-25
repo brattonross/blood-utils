@@ -1,0 +1,345 @@
+namespace beza
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+priv fn make_entry(name: str, mode: u16, size: u64) -> Entry {
+    Entry {
+        name: name.clone(),
+        path: name.clone(),
+        mode,
+        kind: mode_kind(mode),
+        size,
+        inode: 0u64,
+        blocks: 0u64,
+        nlink: 1u64,
+        uid: 0u32,
+        gid: 0u32,
+        mtime_ns: 0i64,
+        atime_ns: 0i64,
+        ctime_ns: 0i64,
+        birth_ns: Option.None,
+        link_target: Option.None,
+    }
+}
+
+priv fn empty_ctx(width: u64) -> RenderCtx {
+    let users: Map<u64, str> = Map.new()
+    let groups: Map<u64, str> = Map.new()
+    RenderCtx { color: false, icons: false, classify: false, width, now_year: 2026, users, groups }
+}
+
+priv fn strip_commas(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b != ',' { out.push_byte(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "permission and octal strings agree with eza for common and special modes" {
+    assert perms_text(0o100644u16) == ".rw-r--r--"
+    assert perms_text(0o100755u16) == ".rwxr-xr-x"
+    assert perms_text(0o40755u16) == "drwxr-xr-x"
+    assert perms_text(0o120777u16) == "lrwxrwxrwx"
+    assert perms_text(0o104755u16) == ".rwsr-xr-x"
+    assert perms_text(0o41777u16) == "drwxrwxrwt"
+    assert perms_text(0o102644u16) == ".rw-r-Sr--"
+    assert perms_text(0o102755u16) == ".rwxr-sr-x"
+    assert octal_text(0o100644u16) == "0644"
+    assert octal_text(0o40755u16) == "0755"
+    assert octal_text(0o104755u16) == "4755"
+}
+
+test "sizes match eza decimal, binary and grouped byte spellings" {
+    assert size_text(0u64, false, false) == "0"
+    assert size_text(999u64, false, false) == "999"
+    assert size_text(1500u64, false, false) == "1.5k"
+    assert size_text(12345u64, false, false) == "12k"
+    assert size_text(1048576u64, false, false) == "1.0M"
+    assert size_text(1500u64, true, false) == "1.5Ki"
+    assert size_text(1048576u64, true, false) == "1.0Mi"
+    assert size_text(1500u64, false, true) == "1,500"
+    assert size_text(1048576u64, false, true) == "1,048,576"
+    assert strip_commas(grouped_decimal(123456789u64)) == "123456789"
+}
+
+test "sorting is case-insensitive by default and reverses cleanly" {
+    let entries: Vec<Entry> = []
+    entries.push(make_entry("Beta.md", 0o100644u16, 10u64))
+    entries.push(make_entry("alpha.txt", 0o100644u16, 5u64))
+    entries.push(make_entry(".hidden", 0o100644u16, 7u64))
+    let opts: Options = Options {}
+    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering { compare_entries(a, b, opts) })
+    assert entries[0u64].name == ".hidden"
+    assert entries[1u64].name == "alpha.txt"
+    assert entries[2u64].name == "Beta.md"
+    let rev: Options = Options {}
+    rev.reverse = true
+    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering { compare_entries(a, b, rev) })
+    assert entries[0u64].name == "Beta.md"
+    assert entries[2u64].name == ".hidden"
+    let by_size: Options = Options {}
+    by_size.sort = .Size
+    entries.sort_by(|a: Entry, b: Entry| -> std.Ordering { compare_entries(a, b, by_size) })
+    assert entries[0u64].name == "alpha.txt"
+    assert entries[1u64].name == ".hidden"
+    assert entries[2u64].name == "Beta.md"
+}
+
+test "glob matching handles literal, star, question and trailing stars" {
+    assert glob_match("*.rs", "main.rs")
+    assert !glob_match("*.rs", "main.go")
+    assert glob_match("file-???.txt", "file-001.txt")
+    assert !glob_match("file-???.txt", "file-01.txt")
+    assert glob_match("*", "anything")
+    assert glob_match("a*b*c", "a---b---c")
+    assert !glob_match("a*b*c", "a---b---")
+    assert glob_match("foo*", "foo")
+    assert ignored("node_modules", ["target", "node_modules"])
+    assert !ignored("src", ["target", "node_modules"])
+}
+
+test "parse_args keeps combined flags, attached values and the -- boundary" {
+    let o1: Options = parse_args(words(["-la", "-L2", "-w", "100", "--sort=size", "--", "-weird"]))?
+    assert o1.long && o1.all_count == 1u8 && o1.level is .Some(2u64) && o1.width is .Some(100u64)
+    assert o1.paths.len() == 1u64 && o1.paths[0u64] == "-weird"
+    let o2: Options = parse_args(words(["--color=never", "--icons=always", "-T", "--level=3", "a", "b"]))?
+    assert o2.color is std.sys.ColorMode.Never && o2.icons is .Always
+    assert o2.tree && o2.level is .Some(3u64) && o2.paths.len() == 2u64
+    let o3: Options = parse_args(Vec.new<str>())?
+    assert o3.paths.len() == 1u64 && o3.paths[0u64] == "."
+    let bad: Option<Options> = try { Option.Some(parse_args(words(["--nope"]))?) } catch { _ => Option.None }
+    assert bad is Option.None
+    let bad2: Option<Options> = try { Option.Some(parse_args(words(["-w", "abc"]))?) } catch { _ => Option.None }
+    assert bad2 is Option.None
+    let bad3: Option<Options> = try { Option.Some(parse_args(words(["--color=purple"]))?) } catch { _ => Option.None }
+    assert bad3 is Option.None
+}
+
+test "seeded CLI parser never traps on random token streams" (seed: u64) {
+    let rng: std.rand.Rng = std.rand.seeded(seed ^ 0x62657a615f636c69u64)
+    let pool: [str; 23] = [
+        "-l", "-a", "-la", "-A", "-1", "-G", "-T", "-R", "-x", "-F", "-h",
+        "--long", "--all", "--tree", "--color=always", "--color=no", "--icons=auto",
+        "--sort=size", "--sort=wat", "-L2", "-L", "--level=1", "-w80",
+    ]
+    for _ in 0..40u64 {
+        let n: u64 = rng.below(8u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            let pick: u64 = rng.below(pool.len())
+            args.push(pool[pick].clone())
+        }
+        let res: Option<Options> = try { Option.Some(parse_args(args)?) } catch { _ => Option.None }
+        if res is .Some(o) { assert o.paths.len() > 0u64 }
+    }
+}
+
+test "seeded grid layout prints every entry once and fits the width" (seed: u64) {
+    let rng: std.rand.Rng = std.rand.seeded(seed ^ 0x677269645f62657au64)
+    let alphabet: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+    for round in 0..24u64 {
+        let n: u64 = 1u64 + rng.below(24u64)
+        let entries: Vec<Entry> = Vec.with_capacity(n)
+        let names: Vec<str> = Vec.with_capacity(n)
+        let max_len: u64 = 1u64
+        let max_w: u64 = 1u64
+        for i in 0..n {
+            let m: u64 = 1u64 + rng.below(28u64)
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(m + 8u64)
+            b.push_str("n${i}_")
+            for _ in 0..m {
+                let k: u64 = rng.below(alphabet.len())
+                b.push_byte(alphabet.byte(k))
+            }
+            let name: str = std.text.from_utf8_lossy(b.view_of())
+            if m > max_len { max_len = m }
+            let w: u64 = name.str_width()
+            if w > max_w { max_w = w }
+            names.push(name.clone())
+            entries.push(make_entry(name, 0o100644u16, 0u64))
+        }
+        let width: u64 = max_w + 4u64 + rng.below(60u64)
+        let opts: Options = Options {}
+        opts.width = .Some(width)
+        opts.across = (round % 2u64) == 0u64
+        let ctx: RenderCtx = empty_ctx(width)
+        let rendered: std.bytes.Bytes = render_grid(entries.view_of(), opts, ctx)
+        let text: str = std.text.from_utf8_lossy(rendered.view_of())
+        for name in names {
+            assert text.contains(name)
+        }
+        for line in text.lines() {
+            assert line.str_width() <= width
+        }
+    }
+}
+
+test "seeded permission and size formatting never traps" (seed: u64) {
+    let rng: std.rand.Rng = std.rand.seeded(seed ^ 0x666d745f62657au64)
+    for _ in 0..128u64 {
+        let mode: u16 = rng.next().to_u16()
+        let perms: str = perms_text(mode)
+        assert perms.len() == 10u64
+        let oct: str = octal_text(mode)
+        assert oct.len() == 4u64
+        for i in 0..oct.len() {
+            let c: u8 = oct.byte(i)
+            assert c >= '0' && c <= '7'
+        }
+        let n: u64 = rng.next() >> rng.below(64u64)
+        let s1: str = size_text(n, false, false)
+        let s2: str = size_text(n, true, false)
+        let s3: str = size_text(n, false, true)
+        assert s1.len() > 0u64 && s2.len() > 0u64 && s3.len() > 0u64
+        assert strip_commas(s3) == "${n}"
+    }
+}
+
+priv fn random_name(mut rng: std.rand.Rng, idx: u64, hidden: bool) -> str {
+    let alphabet: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    if hidden { b.push_byte('.') }
+    b.push_str("n${idx}_")
+    let len: u64 = 2u64 + rng.below(10u64)
+    for _ in 0..len {
+        let k: u64 = rng.below(alphabet.len())
+        b.push_byte(alphabet.byte(k))
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "seeded filesystem listing model matches -1, -1a, -D and -f" (seed: u64) {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("beza-fuzz")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let rng: std.rand.Rng = std.rand.seeded(seed ^ 0x66735f62657au64)
+        let n: u64 = 1u64 + rng.below(18u64)
+        let all_names: Vec<str> = Vec.with_capacity(n)
+        let dir_names: Vec<str> = Vec.with_capacity(n)
+        let file_names: Vec<str> = Vec.with_capacity(n)
+        let hidden_names: Vec<str> = Vec.with_capacity(n)
+        let hidden_files: u64 = 0u64
+        let hidden_dirs: u64 = 0u64
+        for i in 0..n {
+            let hidden: bool = rng.below(4u64) == 0u64
+            let name: str = random_name(mut rng, i, hidden)
+            let path: str = std.path.join(root, name)
+            let is_dir: bool = rng.below(5u64) == 0u64
+            if is_dir {
+                std.sys.Fs.make_dir_all(path.clone())?
+                dir_names.push(name.clone())
+                if hidden { hidden_dirs += 1u64 }
+            } else {
+                std.sys.Fs.write(path.clone(), std.bytes.of_str("x"))?
+                file_names.push(name.clone())
+                if hidden { hidden_files += 1u64 }
+            }
+            all_names.push(name.clone())
+            if hidden { hidden_names.push(name) }
+        }
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_args(words(["-1a", root.clone()])) == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let lines: Vec<str> = out.lines()
+        assert lines.len() == all_names.len()
+        for want in all_names {
+            assert out.contains(want)
+        }
+        let prev: str = ""
+        for line in lines {
+            if prev.len() > 0u64 {
+                let a: str = std.text.ascii_lower_str(prev)
+                let b: str = std.text.ascii_lower_str(line)
+                assert a.cmp(b) is std.Ordering.Less | std.Ordering.Equal
+            }
+            prev = line.clone()
+        }
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_args(words(["-1", root.clone()])) == 0u8
+        let visible: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let vlines: Vec<str> = visible.lines()
+        assert vlines.len() == all_names.len() - hidden_names.len()
+        for h in hidden_names { assert !visible.contains(h) }
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_args(words(["-1D", root.clone()])) == 0u8
+        let dout: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert dout.lines().len() == dir_names.len() - hidden_dirs
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_args(words(["-1f", root.clone()])) == 0u8
+        let fout: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert fout.lines().len() == file_names.len() - hidden_files
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_args(words(["--nope", root.clone()])) == 2u8
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_args(words(["$root/missing"])) == 1u8
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "").contains("missing")
+    }
+}
+
+test "fuzz: tape-driven CLI token streams never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 23] = [
+        "-l", "-a", "-la", "-A", "-1", "-G", "-T", "-R", "-x", "-F", "-h",
+        "--long", "--all", "--tree", "--color=always", "--color=no", "--icons=auto",
+        "--sort=size", "--sort=wat", "-L2", "-L", "--level=1", "-w80",
+    ]
+    let n: u64 = t.pick(10u64)
+    let args: Vec<str> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let k: u64 = t.pick(pool.len())
+        args.push(pool[k].clone())
+    }
+    let res: Option<Options> = try { Option.Some(parse_args(args)?) } catch { _ => Option.None }
+    if res is .Some(o) { assert o.paths.len() > 0u64 }
+}
+
+test "fuzz: tape-driven grid renders every name within width" (seed: u64, mut t: std.Tape) {
+    let n: u64 = 1u64 + t.pick(20u64)
+    let entries: Vec<Entry> = Vec.with_capacity(n)
+    let names: Vec<str> = Vec.with_capacity(n)
+    let max_w: u64 = 1u64
+    for i in 0..n {
+        let len: u64 = 1u64 + t.pick(24u64)
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len + 8u64)
+        b.push_str("n${i}_")
+        for _ in 0..len { b.push_byte(97u8 + (t.pick(26u64)).to_u8()) }
+        let name: str = std.text.from_utf8_lossy(b.view_of())
+        let w: u64 = name.str_width()
+        if w > max_w { max_w = w }
+        names.push(name.clone())
+        entries.push(make_entry(name, 0o100644u16, 0u64))
+    }
+    let width: u64 = max_w + 2u64 + t.pick(60u64)
+    let opts: Options = Options {}
+    opts.width = .Some(width)
+    opts.across = t.pick(2u64) == 0u64
+    let ctx: RenderCtx = empty_ctx(width)
+    let rendered: std.bytes.Bytes = render_grid(entries.view_of(), opts, ctx)
+    let text: str = std.text.from_utf8_lossy(rendered.view_of())
+    for name in names { assert text.contains(name) }
+    for line in text.lines() { assert line.str_width() <= width }
+}
+
+test "fuzz: tape-driven modes and sizes keep formatting invariants" (seed: u64, mut t: std.Tape) {
+    for _ in 0..32u64 {
+        let mode: u16 = t.draw<u16>()
+        let perms: str = perms_text(mode)
+        assert perms.len() == 10u64
+        let oct: str = octal_text(mode)
+        assert oct.len() == 4u64
+        let n: u64 = t.draw<u64>()
+        let raw: str = size_text(n, false, true)
+        assert strip_commas(raw) == "${n}"
+        let human: str = size_text(n, t.pick(2u64) == 0u64, false)
+        assert human.len() > 0u64
+    }
+}

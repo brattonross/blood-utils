@@ -73,18 +73,18 @@ blood test tools/transfusion
 blood test tools/transfusion --seeds 0:64 -k 'seeded stateful model'
 blood test tools/transfusion --fuzz 5s
 blood bench --samples 5
-BASELINE_BIN=/path/to/reference BASELINE_DATA_ENV=REFERENCE_DATA_DIR RUNS=12 sh tools/transfusion/bench.sh
+BBENCH=/path/to/bbench BASELINE_BIN=/usr/bin/zoxide BASELINE_DATA_ENV=_ZO_DATA_DIR RUNS=12 sh tools/transfusion/bench.sh
 ```
 
 `bench.sh` builds a synthetic 20k-entry database and compares `tf` against the reference binary through `bbench` (set `BBENCH`), checking stdout hash and exit-code parity.
 
 ### Benchmark results
 
-Measured 2026-12-25 on an AMD Ryzen 7 3700X (Linux 7.3.10; recorded with Blood 0.0.22 before the 0.0.23 pin): 10 paired ABBA runs after 2 warmups, 20k-entry database unless noted. Every run passed stdout-hash and exit-code parity.
+Measured 2026-12-25 on an AMD Ryzen 7 3700X (Linux 7.3.10, Blood 0.0.23): 12 paired ABBA runs after 3 warmups, 20k-entry database unless noted. Baseline is zoxide 0.11.0. Every run passed BLAKE3 stdout and exit-code parity.
 
 | Workload | Baseline | `tf` | Speedup |
 |---|---:|---:|---:|
-| `query --all keyword` | 10.66 ms | **6.44 ms** | **1.66x** (1.63–1.70) |
-| `query --all keyword --score` | 11.05 ms | **6.39 ms** | **1.73x** (1.68–1.75) |
-| existing directories (200 entries) | 1.331 ms | **0.970 ms** | **1.36x** (1.32–1.43) |
-| `add` (20k-entry database) | 1.222 ms | **0.942 ms** | **1.29x** (1.27–1.32) |
+| `query --all keyword` | 10.60 ms | **9.63 ms** | **1.10x** (1.09–1.12) |
+| `query --all keyword --score` | 10.50 ms | **9.47 ms** | **1.11x** (1.09–1.14) |
+| existing directories (200 entries) | 1.327 ms | **1.022 ms** | **1.30x** (1.28–1.32) |
+| `add` (20k-entry database) | 1.194 ms | **0.951 ms** | **1.25x** (1.23–1.26) |

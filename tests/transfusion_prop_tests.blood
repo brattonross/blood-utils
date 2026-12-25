@@ -59,10 +59,10 @@ test "property: arbitrary ascii database text never traps the parser" {
 }
 
 test "property: arbitrary CLI argument words either parse or fail with a usage fault" {
-    let vocabulary: [str; 18] = [
-        "add", "query", "remove", "init", "fish", "bash", "zsh",
+    let vocabulary: [str; 22] = [
+        "add", "query", "remove", "prune", "doctor", "init", "fish", "bash", "zsh",
         "--help", "-h", "--version", "-V", "--score", "-s", "--list",
-        "-a", "--all", "--exclude", "--",
+        "-a", "--all", "--exclude", "--", "--dry-run", "--repair",
     ]
     let seed: u64 = 0x627a_6f78_6964_6533u64
     let i: u64 = 0u64

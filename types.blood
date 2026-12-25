@@ -41,6 +41,8 @@ pub enum Command {
         base_dir: Option<str>,
     },
     Remove { paths: Vec<str> },
+    Prune { dry_run: bool },
+    Doctor { repair: bool },
     Init { shell: str, hook: str },
 }
 

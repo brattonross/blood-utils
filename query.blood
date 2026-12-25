@@ -44,6 +44,20 @@ priv fn resolve_lexical(cwd: str, path: str) -> str {
     std.path.normalize(joined)
 }
 
+priv fn resolve_query_path(value: Option<str>) -> Option<str> needs { std.os.Libc } fails { Fault } {
+    match value {
+        Option.Some { value: path } => {
+            if std.path.is_abs(path) {
+                Option.Some { value: std.path.normalize(path) }
+            } else {
+                let cwd: str = current_cwd()?
+                Option.Some { value: resolve_lexical(cwd, path) }
+            }
+        },
+        Option.None => Option.None,
+    }
+}
+
 priv fn current_cwd() -> str needs { std.os.Libc } fails { Fault } {
     try {
         provide { std.sys.FsSys } { std.sys.cwd()? }
@@ -206,6 +220,10 @@ priv fn compute_sorted(entries: [Entry], now: u64) -> Vec<Scored> {
             std.Ordering.Less
         } else if a.score > b.score {
             std.Ordering.Greater
+        } else if a.idx < b.idx {
+            std.Ordering.Less
+        } else if a.idx > b.idx {
+            std.Ordering.Greater
         } else {
             std.Ordering.Equal
         }
@@ -257,6 +275,7 @@ priv fn pick_best(entries: [Entry], keywords: [str], all: bool, base_dir: Option
     }
     let found: Option<MatchEntry> = Option.None
     let best_score: f64 = -1.0
+    let best_idx: u64 = 0u64
     let saw_candidate: bool = false
     let n: u64 = entries.len()
     let pos: u64 = 0u64
@@ -274,9 +293,10 @@ priv fn pick_best(entries: [Entry], keywords: [str], all: bool, base_dir: Option
             continue
         }
         saw_candidate = true
-        if found is Option.None || sc > best_score {
+        if found is Option.None || sc > best_score || (sc == best_score && idx > best_idx) {
             found = Option.Some { value: MatchEntry { path: entries[idx].path.clone(), score: sc } }
             best_score = sc
+            best_idx = idx
         }
     }
     match found {

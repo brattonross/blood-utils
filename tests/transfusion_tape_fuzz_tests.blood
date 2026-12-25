@@ -53,6 +53,8 @@ test "fuzz: generated CLI words parse to a command or a usage fault without trap
             Command.Add { paths, .. } => paths.len() > 0u64,
             Command.Query { .. } => true,
             Command.Remove { .. } => true,
+            Command.Prune { .. } => true,
+            Command.Doctor { .. } => true,
             Command.Init { hook, .. } => hook == "pwd" || hook == "prompt" || hook == "none",
             Command.Show { .. } => true,
         }

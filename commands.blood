@@ -31,8 +31,10 @@ priv fn run_query(keywords: Vec<str>, all: bool, interactive: bool, list: bool, 
     let entries: Vec<Entry> = load_db(path)?
     let patterns: Vec<str> = exclude_patterns()
     let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
+    let query_base: Option<str> = resolve_query_path(base_dir)?
+    let query_exclude: Option<str> = resolve_query_path(exclude)?
     if !list && !interactive {
-        let picked: MatchEntry = pick_best(entries.view_of(), keywords.view_of(), all, base_dir, now, resolve_symlinks, patterns.view_of(), exclude)?
+        let picked: MatchEntry = pick_best(entries.view_of(), keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of(), query_exclude)?
         if score {
             let line: str = ""
             line.push(score_field(picked.score))
@@ -44,11 +46,11 @@ priv fn run_query(keywords: Vec<str>, all: bool, interactive: bool, list: bool, 
         }
         return
     }
-    let matches: Vec<MatchEntry> = collect_matches(entries, keywords.view_of(), all, base_dir, now, resolve_symlinks, patterns.view_of())
+    let matches: Vec<MatchEntry> = collect_matches(entries, keywords.view_of(), all, query_base, now, resolve_symlinks, patterns.view_of())
     if list {
         let out_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
         for m in matches {
-            if excludes_path(m.path, exclude) { continue }
+            if excludes_path(m.path, query_exclude) { continue }
             if score {
                 out_buf.push_str(score_field(m.score))
                 out_buf.push_byte(32u8)
@@ -65,7 +67,7 @@ priv fn run_query(keywords: Vec<str>, all: bool, interactive: bool, list: bool, 
         flush_out(mut out_buf)?
         return
     }
-    return run_interactive(matches, exclude, score)?
+    return run_interactive(matches, query_exclude, score)?
 }
 
 priv fn trim_terminators(s: str) -> str {
@@ -98,7 +100,7 @@ priv fn run_interactive(matches: Vec<MatchEntry>, exclude: Option<str>, score: b
         "--layout=reverse",
         "--tabstop=1",
         "--exit-0",
-        "--preview=command -p ls -Cp --color=always --group-directories-first {2..}",
+        "--preview=command -p ls -Cp {2..}",
         "--preview-window=down,30%,sharp",
     ]
     for a in args_list {
@@ -188,13 +190,11 @@ priv fn find_first_tab(s: str) -> Option<u64> {
     Option.None
 }
 
-priv fn run_add(paths: Vec<str>, score_opt: Option<f64>, now: u64) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
+priv fn run_add_locked(paths: [str], score_opt: Option<f64>, now: u64, db_path: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
     let by: f64 = match score_opt {
         Option.Some { value } => value,
         Option.None => 1.0,
     }
-    let dir: str = data_dir()?
-    let db_path: str = std.path.join(dir, "db.txt")
     let entries: Vec<Entry> = load_db(db_path)?
     let patterns: Vec<str> = exclude_patterns()
     let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
@@ -236,13 +236,33 @@ priv fn run_add(paths: Vec<str>, score_opt: Option<f64>, now: u64) needs { std.s
     }
     if dirty {
         let aged: Vec<Entry> = age_entries(move entries, max_age)
-        save_db(dir, db_path, aged)?
+        save_db(db_path, aged)?
     }
 }
 
-priv fn run_remove(paths: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
+priv fn run_add(paths: Vec<str>, score_opt: Option<f64>, now: u64) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
     let dir: str = data_dir()?
     let db_path: str = std.path.join(dir, "db.txt")
+    ensure_data_dir(dir)?
+    let outcome: Result<(), Fault> = try {
+        std.sys.Fs.with_lock("$db_path.lock", std.os.FlockMode.Exclusive, || -> Result<(), Fault> {
+            try {
+                run_add_locked(paths.view_of(), score_opt, now, db_path.clone())?
+                Result.Ok { value: () }
+            } catch {
+                f => Result.Err { error: f }
+            }
+        })?
+    } catch {
+        std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+    }
+    match outcome {
+        Result.Ok { .. } => (),
+        Result.Err { error } => fail error,
+    }
+}
+
+priv fn run_remove_locked(paths: [str], db_path: str) needs { std.sys.Fs, std.os.Libc } fails { Fault } {
     let entries: Vec<Entry> = load_db(db_path)?
     let dirty: bool = false
     let cwd: str = current_cwd()?
@@ -259,6 +279,127 @@ priv fn run_remove(paths: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.os.Libc
         }
     }
     if dirty {
-        save_db(dir, db_path, entries)?
+        save_db(db_path, entries)?
+    }
+}
+
+priv fn run_remove(paths: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
+    let dir: str = data_dir()?
+    let db_path: str = std.path.join(dir, "db.txt")
+    ensure_data_dir(dir)?
+    let outcome: Result<(), Fault> = try {
+        std.sys.Fs.with_lock("$db_path.lock", std.os.FlockMode.Exclusive, || -> Result<(), Fault> {
+            try {
+                run_remove_locked(paths.view_of(), db_path.clone())?
+                Result.Ok { value: () }
+            } catch {
+                f => Result.Err { error: f }
+            }
+        })?
+    } catch {
+        std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+    }
+    match outcome {
+        Result.Ok { .. } => (),
+        Result.Err { error } => fail error,
+    }
+}
+
+priv fn prune_entries(entries: Vec<Entry>, resolve_symlinks: bool) -> (Vec<Entry>, Vec<str>) needs { std.sys.Fs } {
+    let kept: Vec<Entry> = Vec.with_capacity(entries.len())
+    let removed: Vec<str> = Vec.new()
+    for entry in entries {
+        if path_is_dir(entry.path, resolve_symlinks) {
+            kept.push(Entry { path: entry.path.clone(), rank: entry.rank, last_accessed: entry.last_accessed })
+        } else {
+            removed.push(entry.path.clone())
+        }
+    }
+    (kept, removed)
+}
+
+priv fn run_prune(dry_run: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let dir: str = data_dir()?
+    let db_path: str = std.path.join(dir, "db.txt")
+    let resolve_symlinks: bool = env_flag("TF_RESOLVE_SYMLINKS")
+    let removed: Vec<str> = if dry_run {
+        let entries: Vec<Entry> = load_db(db_path)?
+        let (_, gone): (Vec<Entry>, Vec<str>) = prune_entries(entries, resolve_symlinks)
+        gone
+    } else {
+        ensure_data_dir(dir)?
+        let outcome: Result<Vec<str>, Fault> = try {
+            std.sys.Fs.with_lock("$db_path.lock", std.os.FlockMode.Exclusive, || -> Result<Vec<str>, Fault> {
+                try {
+                    let entries: Vec<Entry> = load_db(db_path.clone())?
+                    let (kept, gone): (Vec<Entry>, Vec<str>) = prune_entries(entries, resolve_symlinks)
+                    if gone.len() > 0u64 {
+                        save_db(db_path.clone(), kept)?
+                    }
+                    Result.Ok { value: gone }
+                } catch {
+                    f => Result.Err { error: f }
+                }
+            })?
+        } catch {
+            std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+        }
+        match outcome {
+            Result.Ok { value } => value,
+            Result.Err { error } => fail error,
+        }
+    }
+    for path in removed {
+        print_line(path)?
+    }
+}
+
+priv fn doctor_locked(repair: bool, db_path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    let raw: str = read_db_raw(db_path)?
+    let text: str = strip_bom(raw)
+    let parsed: Result<Vec<Entry>, Fault> = try {
+        Result.Ok { value: parse_db(text)? }
+    } catch {
+        f => Result.Err { error: f }
+    }
+    match parsed {
+        Result.Ok { value: entries } => "ok: ${entries.len()} entries",
+        Result.Err { error: Fault.Malformed { msg } } => {
+            if !repair { fail Fault.Malformed { msg: msg.clone() } }
+            let salvage: SalvageDb = salvage_db(text)
+            let kept: u64 = salvage.entries.len()
+            let dropped: u64 = salvage.dropped
+            let backup: str = "$db_path.bak"
+            write_db_backup(backup, raw)?
+            save_db(db_path, salvage.entries)?
+            "repaired: $kept entries kept, $dropped malformed lines dropped; backup: $backup"
+        },
+        Result.Err { error: other } => fail other,
+    }
+}
+
+priv fn run_doctor(repair: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    let dir: str = data_dir()?
+    let db_path: str = std.path.join(dir, "db.txt")
+    if !repair {
+        let report_text: str = doctor_locked(false, db_path)?
+        print_line(report_text)?
+        return
+    }
+    ensure_data_dir(dir)?
+    let outcome: Result<str, Fault> = try {
+        std.sys.Fs.with_lock("$db_path.lock", std.os.FlockMode.Exclusive, || -> Result<str, Fault> {
+            try {
+                Result.Ok { value: doctor_locked(true, db_path.clone())? }
+            } catch {
+                f => Result.Err { error: f }
+            }
+        })?
+    } catch {
+        std.sys.IoError { kind, path } => fail Fault.Io { kind, path: path.clone() },
+    }
+    match outcome {
+        Result.Ok { value } => print_line(value)?,
+        Result.Err { error } => fail error,
     }
 }

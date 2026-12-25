@@ -24,15 +24,21 @@ end
 "#
     if hook == "pwd" {
         script.push(r#"function __transfusion_hook --on-variable PWD
-    test -z "$fish_private_mode"
-    and command tf add -- (__transfusion_pwd)
+    set -l retval $status
+    if test -z "$fish_private_mode"
+        command tf add -- (__transfusion_pwd)
+    end
+    return $retval
 end
 
 "#)
     } else if hook == "prompt" {
         script.push(r#"function __transfusion_hook --on-event fish_prompt
-    test -z "$fish_private_mode"
-    and command tf add -- (__transfusion_pwd)
+    set -l retval $status
+    if test -z "$fish_private_mode"
+        command tf add -- (__transfusion_pwd)
+    end
+    return $retval
 end
 
 "#)
@@ -58,8 +64,51 @@ function __transfusion_z_complete
     set -l curr_tokens (builtin commandline --cut-at-cursor --current-process --tokenize)
 
     if test (builtin count $tokens) -ge 2 -a "$tokens[1]" = tf
+        set -l cur (builtin commandline --cut-at-cursor --current-token)
         switch $tokens[2]
-            case add query remove init -h --help -V --version
+            case init
+                if test (builtin count $tokens) -eq 2
+                    if string match -q -- '-*' "$cur"
+                        printf '%s\n' --hook --help --version
+                    else
+                        printf '%s\n' bash fish zsh
+                    end
+                else if test "$tokens[3]" = --hook
+                    printf '%s\n' pwd prompt none
+                else if string match -q -- '--hook=*' "$tokens[3]"
+                    printf '%s\n' --hook=pwd --hook=prompt --hook=none
+                else if string match -q -- '-*' "$cur"
+                    printf '%s\n' --hook --help --version
+                else if test (builtin count $tokens) -eq 3
+                    printf '%s\n' bash fish zsh
+                end
+                return
+            case query
+                if string match -q -- '-*' "$cur"
+                    printf '%s\n' --all --interactive --list --score --exclude --base-dir --help --version
+                end
+                return
+            case add
+                if string match -q -- '-*' "$cur"
+                    printf '%s\n' --score --help --version
+                end
+                return
+            case remove
+                if string match -q -- '-*' "$cur"
+                    printf '%s\n' --help --version
+                end
+                return
+            case prune
+                if string match -q -- '-*' "$cur"
+                    printf '%s\n' --dry-run --help --version
+                end
+                return
+            case doctor
+                if string match -q -- '-*' "$cur"
+                    printf '%s\n' --repair --help --version
+                end
+                return
+            case -h --help -V --version
                 return
         end
     end
@@ -79,7 +128,7 @@ end
 function tf
     if test (builtin count $argv) -ge 1
         switch $argv[1]
-            case add query remove init -h --help -V --version
+            case add doctor init prune query remove -h --help -V --version
                 command tf $argv
                 return $status
         end
@@ -104,7 +153,13 @@ __transfusion_cd() {
 "#
     if hook == "pwd" || hook == "prompt" {
         script.push(r#"__transfusion_hook() {
-    command tf add -- "$(__transfusion_pwd)"
+    local -r retval="$?"
+    local pwd="${PWD}"
+    if [[ "$pwd" != "${__transfusion_last_pwd:-}" ]]; then
+        __transfusion_last_pwd="$pwd"
+        command tf add -- "$pwd"
+    fi
+    return "$retval"
 }
 
 if [[ ";${PROMPT_COMMAND:-};" != *";__transfusion_hook;"* ]]; then
@@ -130,7 +185,7 @@ fi
 
 tf() {
     case "$1" in
-        add|query|remove|init|-h|--help|-V|--version)
+        add|doctor|init|prune|query|remove|-h|--help|-V|--version)
             command tf "$@"
             ;;
         *)
@@ -138,6 +193,67 @@ tf() {
             ;;
     esac
 }
+
+__transfusion_complete() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local start=1
+    if [[ "$COMP_CWORD" -eq 1 && "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W "--help --version" -- "$cur") )
+        return
+    fi
+    case "${COMP_WORDS[1]:-}" in
+        add|remove)
+            COMPREPLY=( $(compgen -d -- "$cur") )
+            return
+            ;;
+        init)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--hook --help --version" -- "$cur") )
+            elif [[ "${COMP_WORDS[2]:-}" == "--hook" && "$COMP_CWORD" -eq 3 ]]; then
+                COMPREPLY=( $(compgen -W "pwd prompt none" -- "$cur") )
+            elif [[ "$COMP_CWORD" -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "bash fish zsh" -- "$cur") )
+            else
+                COMPREPLY=()
+            fi
+            return
+            ;;
+        doctor)
+            COMPREPLY=( $(compgen -W "--repair --help --version" -- "$cur") )
+            return
+            ;;
+        prune)
+            COMPREPLY=( $(compgen -W "--dry-run --help --version" -- "$cur") )
+            return
+            ;;
+        query)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "--all --interactive --list --score --exclude --base-dir --help --version" -- "$cur") )
+                return
+            fi
+            start=2
+            ;;
+        -h|--help|-V|--version)
+            COMPREPLY=()
+            return
+            ;;
+    esac
+    local -a query=()
+    local i
+    for ((i = start; i < COMP_CWORD; i++)); do
+        query+=("${COMP_WORDS[i]}")
+    done
+    if [[ -n "$cur" ]]; then
+        query+=("$cur")
+    fi
+    local result
+    result="$(command tf query --exclude "$PWD" --interactive -- "${query[@]}" 2>/dev/null)"
+    if [[ -n "$result" ]]; then
+        COMPREPLY=("$result")
+    fi
+}
+
+complete -F __transfusion_complete tf
 
 "#)
     script
@@ -155,7 +271,10 @@ __transfusion_cd() {
 "#
     if hook == "pwd" || hook == "prompt" {
         script.push(r#"__transfusion_hook() {
-    command tf add -- "$(__transfusion_pwd)"
+    local retval="$?"
+    local pwd="${PWD}"
+    command tf add -- "$pwd"
+    return "$retval"
 }
 
 autoload -Uz add-zsh-hook
@@ -180,7 +299,7 @@ add-zsh-hook chpwd __transfusion_hook
 
 tf() {
     case "$1" in
-        add|query|remove|init|-h|--help|-V|--version)
+        add|doctor|init|prune|query|remove|-h|--help|-V|--version)
             command tf "$@"
             ;;
         *)
@@ -188,6 +307,66 @@ tf() {
             ;;
     esac
 }
+
+__transfusion_complete() {
+    local cur="${words[CURRENT]}"
+    local start=2
+    if [[ "$CURRENT" -eq 2 && "$cur" == -* ]]; then
+        compadd -- --help --version
+        return
+    fi
+    case "${words[2]:-}" in
+        add|remove)
+            _files -/
+            return
+            ;;
+        init)
+            if [[ "$cur" == -* ]]; then
+                compadd -- --hook --help --version
+            elif [[ "${words[3]:-}" == "--hook" && "$CURRENT" -eq 4 ]]; then
+                compadd -- pwd prompt none
+            elif [[ "$CURRENT" -eq 3 ]]; then
+                compadd -- bash fish zsh
+            fi
+            return
+            ;;
+        doctor)
+            compadd -- --repair --help --version
+            return
+            ;;
+        prune)
+            compadd -- --dry-run --help --version
+            return
+            ;;
+        query)
+            if [[ "$cur" == -* ]]; then
+                compadd -- --all --interactive --list --score --exclude --base-dir --help --version
+                return
+            fi
+            start=3
+            ;;
+        -h|--help|-V|--version)
+            return
+            ;;
+    esac
+    local -a query=()
+    local i
+    for ((i = start; i < CURRENT; i++)); do
+        query+=("${words[i]}")
+    done
+    if [[ -n "$cur" ]]; then
+        query+=("$cur")
+    fi
+    local result
+    result="$(command tf query --exclude "$PWD" --interactive -- "${query[@]}" 2>/dev/null)"
+    if [[ -n "$result" ]]; then
+        compadd -- "$result"
+    fi
+}
+
+if (( $+functions[compdef] )); then
+    compdef __transfusion_complete tf
+fi
 
 "#)
     script

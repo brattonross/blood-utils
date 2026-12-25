@@ -6,6 +6,8 @@ priv fn execute(cmd: Command, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys
         Command.Add { paths, score } => run_add(paths, score, now)?,
         Command.Query { keywords, all, interactive, list, score, exclude, base_dir } => run_query(keywords, all, interactive, list, score, exclude, base_dir, now)?,
         Command.Remove { paths } => run_remove(paths)?,
+        Command.Prune { dry_run } => run_prune(dry_run)?,
+        Command.Doctor { repair } => run_doctor(repair)?,
         Command.Init { shell, hook } => {
             let text: str = render_init(shell, hook)?
             emit_text(text)?

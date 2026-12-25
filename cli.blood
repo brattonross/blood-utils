@@ -1,6 +1,6 @@
 namespace transfusion
 
-const MAIN_HELP: str = "tf - remember and jump between directories\n\nUsage: tf <COMMAND>\n\nCommands:\n  add     record a directory or increase its weight\n  init    print shell integration code\n  query   rank matching directories\n  remove  forget directories\n\nOptions:\n  -h, --help     print this help\n  -V, --version  print the version\n\nEnvironment:\n  TF_DATA_DIR          directory holding the database\n  TF_EXCLUDE_DIRS      colon-separated path globs to ignore\n  TF_MAXAGE            rank budget used when pruning entries\n  TF_RESOLVE_SYMLINKS  set to 1 to canonicalize directories when adding\n"
+const MAIN_HELP: str = "tf - remember and jump between directories\n\nUsage: tf <COMMAND>\n\nCommands:\n  add     record a directory or increase its weight\n  doctor  check or repair the database\n  init    print shell integration code\n  prune   remove directories that no longer exist\n  query   rank matching directories\n  remove  forget directories\n\nOptions:\n  -h, --help     print this help\n  -V, --version  print the version\n\nEnvironment:\n  TF_DATA_DIR          absolute directory holding the database\n  TF_EXCLUDE_DIRS      colon-separated path globs to ignore\n  TF_MAXAGE            rank budget used when pruning entries (0 disables)\n  TF_RESOLVE_SYMLINKS  set to 1 to canonicalize directories when adding\n"
 
 const ADD_HELP: str = "tf-add - record a directory or increase its weight\n\nUsage: tf add [OPTIONS] <PATHS>...\n\nArguments:\n  <PATHS>...  directories to record\n\nOptions:\n  -s, --score <SCORE>  weight added to each directory\n  -h, --help           print this help\n  -V, --version        print the version\n"
 
@@ -10,11 +10,18 @@ const REMOVE_HELP: str = "tf-remove - forget directories\n\nUsage: tf remove [PA
 
 const INIT_HELP: str = "tf-init - print shell integration code\n\nUsage: tf init [OPTIONS] <SHELL>\n\nArguments:\n  <SHELL>  target shell: bash, fish or zsh\n\nOptions:\n      --hook <HOOK>  when to record directories: pwd, prompt or none [default: pwd]\n  -h, --help         print this help\n  -V, --version      print the version\n"
 
+const PRUNE_HELP: str = "tf-prune - remove directories that no longer exist\n\nUsage: tf prune [OPTIONS]\n\nOptions:\n      --dry-run  print missing directories without changing the database\n  -h, --help     print this help\n  -V, --version  print the version\n"
+
+const DOCTOR_HELP: str = "tf-doctor - check or repair the database\n\nUsage: tf doctor [OPTIONS]\n\nOptions:\n      --repair   back up a corrupt database and keep its valid entries\n  -h, --help     print this help\n  -V, --version  print the version\n"
+
 priv fn parse_score_text(text: str, cmd: str) -> f64 fails { Fault } {
     let value: f64 = try {
         std.num.parse_f64(text)?
     } catch {
         _ => fail Fault.Usage { msg: "$cmd: invalid score '$text'" },
+    }
+    if std.f64.is_nan(value) || std.f64.is_infinite(value) {
+        fail Fault.Usage { msg: "$cmd: invalid score '$text'" }
     }
     value
 }
@@ -44,6 +51,10 @@ priv fn parse_args(args: Vec<str>) -> Command fails { Fault } {
         return parse_query(rest)?
     } else if first == "remove" {
         return parse_remove(rest)?
+    } else if first == "prune" {
+        return parse_prune(rest)?
+    } else if first == "doctor" {
+        return parse_doctor(rest)?
     } else if first == "init" {
         return parse_init(rest)?
     }
@@ -202,6 +213,58 @@ priv fn parse_remove(args: Vec<str>) -> Command fails { Fault } {
         paths.push(a)
     }
     Command.Remove { paths }
+}
+
+priv fn parse_prune(args: Vec<str>) -> Command fails { Fault } {
+    let dry_run: bool = false
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: PRUNE_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a == "--dry-run" {
+            dry_run = true
+            continue
+        }
+        fail Fault.Usage { msg: "prune: unexpected argument '$a'" }
+    }
+    Command.Prune { dry_run }
+}
+
+priv fn parse_doctor(args: Vec<str>) -> Command fails { Fault } {
+    let repair: bool = false
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: DOCTOR_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a == "--repair" {
+            repair = true
+            continue
+        }
+        fail Fault.Usage { msg: "doctor: unexpected argument '$a'" }
+    }
+    Command.Doctor { repair }
 }
 
 priv fn parse_init(args: Vec<str>) -> Command fails { Fault } {

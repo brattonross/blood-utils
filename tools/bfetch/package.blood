@@ -1,0 +1,5 @@
+Package {
+    name: "bfetch"
+    version: "0.1.0"
+    entry: "bfetch.main"
+}

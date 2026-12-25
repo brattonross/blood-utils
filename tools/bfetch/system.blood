@@ -1,0 +1,224 @@
+namespace bfetch
+
+priv const MISSING: str = ""
+
+priv fn read_optional(path: str) -> str needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => MISSING,
+        std.Malformed { .. } => MISSING,
+    }
+    text
+}
+
+priv fn run_optional(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    };
+    let text: str = try {
+        let out: std.sys.Output = std.sys.Process.run(cmd)?
+        out.stdout
+    } catch {
+        std.sys.IoError { .. } => MISSING,
+        std.sys.Nonzero { .. } => MISSING,
+    }
+    text
+}
+
+priv fn env_or_empty(name: str) -> str needs { std.sys.Env } {
+    let value: Option<str> = std.sys.Env.var(name)
+    value ?? ""
+}
+
+priv fn first_env(names: [str]) -> str needs { std.sys.Env } {
+    for n in names {
+        let value: str = env_or_empty(n)
+        if value.len() > 0 {
+            return value
+        }
+    };
+    ""
+}
+
+priv fn host_text() -> str needs { std.sys.Env } {
+    let name: str = try {
+        std.sys.Env.hostname()?
+    } catch {
+        std.sys.IoError { .. } => MISSING,
+    }
+    name
+}
+
+priv fn trimmed(text: str) -> str {
+    text.trim().clone()
+}
+
+priv fn collect_linux() -> Info needs { std.sys.Host } {
+    let os_text: str = read_optional("/etc/os-release")
+    let os_final: str = if os_text.len() == 0 {
+        read_optional("/usr/lib/os-release")
+    } else {
+        os_text.clone()
+    }
+    let os_name: str = parse_os_release(os_final) ?? "Linux"
+    let kernel_sys: str = trimmed(read_optional("/proc/sys/kernel/osrelease"))
+    let kernel: str = if kernel_sys.len() > 0 {
+        kernel_sys
+    } else {
+        trimmed(run_optional("uname", ["-r"]))
+    }
+    let uptime_secs: u64 = parse_uptime_secs(read_optional("/proc/uptime")) ?? 0
+    let cpu_model: Option<str> = parse_cpu_model(read_optional("/proc/cpuinfo"))
+    let dt_model: Option<str> = parse_device_model(read_optional("/proc/device-tree/model"))
+    let cpu: str = if cpu_model is .Some(model) {
+        model
+    } else if dt_model is .Some(model) {
+        model
+    } else {
+        trimmed(run_optional("uname", ["-m"]))
+    }
+    let load: str = parse_loadavg(read_optional("/proc/loadavg")) ?? ""
+    let mem_used: u64 = 0
+    let mem_total: u64 = 0
+    let mem: Option<(u64, u64)> = parse_meminfo_kib(read_optional("/proc/meminfo"))
+    if mem is .Some(pair) {
+        mem_used = pair.0
+        mem_total = pair.1
+    }
+    let disk_used: u64 = 0
+    let disk_total: u64 = 0
+    let df: Option<(u64, u64)> = parse_df_kib(run_optional("df", ["-kP", "/"]))
+    if df is .Some(pair) {
+        disk_used = pair.0
+        disk_total = pair.1
+    }
+    let shell_name: str = basename(first_env(["SHELL"]))
+    let terminal: str = basename(first_env(["TERM_PROGRAM", "TERM"]))
+    let user: str = first_env(["USER", "LOGNAME"])
+    let host: str = host_text()
+    Info {
+        os: os_name,
+        host,
+        kernel,
+        uptime_secs,
+        shell: shell_name,
+        terminal,
+        cpu,
+        load,
+        mem_used_kib: mem_used,
+        mem_total_kib: mem_total,
+        disk_used_kib: disk_used,
+        disk_total_kib: disk_total,
+        user,
+    }
+}
+
+priv fn collect_macos() -> Info needs { std.sys.Host } {
+    let product: str = trimmed(run_optional("sw_vers", ["-productName"]))
+    let version: str = trimmed(run_optional("sw_vers", ["-productVersion"]))
+    let os_name: str = if product.len() > 0 && version.len() > 0 {
+        "$product $version"
+    } else if product.len() > 0 {
+        product
+    } else {
+        "macOS"
+    }
+    let kernel: str = trimmed(run_optional("uname", ["-r"]))
+    let uptime_secs: u64 = 0
+    let boot: Option<u64> = parse_boottime_secs(run_optional("sysctl", ["-n", "kern.boottime"]))
+    let now: Option<u64> = try {
+        Option.Some(std.num.parse_u64(trimmed(run_optional("date", ["+%s"])))?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+    if boot is .Some(b) && now is .Some(n) && n > b {
+        uptime_secs = n - b
+    }
+    let brand: str = trimmed(run_optional("sysctl", ["-n", "machdep.cpu.brand_string"]))
+    let cpu: str = if brand.len() > 0 {
+        brand
+    } else {
+        trimmed(run_optional("uname", ["-m"]))
+    }
+    let load: str = parse_loadavg(run_optional("sysctl", ["-n", "vm.loadavg"])) ?? ""
+    let total_bytes: Option<u64> = try {
+        Option.Some(std.num.parse_u64(trimmed(run_optional("sysctl", ["-n", "hw.memsize"])))?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+    let mem_total: u64 = if total_bytes is .Some(total) {
+        total / 1024
+    } else {
+        0
+    }
+    let mem_used_raw: u64 = parse_vm_stat_kib(run_optional("vm_stat", [])) ?? 0
+    let mem_used: u64 = if mem_total > 0 && mem_used_raw > mem_total {
+        mem_total
+    } else {
+        mem_used_raw
+    }
+    let disk_used: u64 = 0
+    let disk_total: u64 = 0
+    let df: Option<(u64, u64)> = parse_df_kib(run_optional("df", ["-kP", "/"]))
+    if df is .Some(pair) {
+        disk_used = pair.0
+        disk_total = pair.1
+    }
+    let shell_name: str = basename(first_env(["SHELL"]))
+    let terminal: str = basename(first_env(["TERM_PROGRAM", "TERM"]))
+    let user: str = first_env(["USER", "LOGNAME"])
+    let host: str = host_text()
+    Info {
+        os: os_name,
+        host,
+        kernel,
+        uptime_secs,
+        shell: shell_name,
+        terminal,
+        cpu,
+        load,
+        mem_used_kib: mem_used,
+        mem_total_kib: mem_total,
+        disk_used_kib: disk_used,
+        disk_total_kib: disk_total,
+        user,
+    }
+}
+
+priv fn collect_other() -> Info needs { std.sys.Host } {
+    let host: str = host_text()
+    let kernel: str = trimmed(run_optional("uname", ["-r"]))
+    let shell_name: str = basename(first_env(["SHELL"]))
+    let terminal: str = basename(first_env(["TERM_PROGRAM", "TERM"]))
+    let user: str = first_env(["USER", "LOGNAME"])
+    let cpu: str = trimmed(run_optional("uname", ["-m"]))
+    Info {
+        os: "Unix",
+        host,
+        kernel,
+        uptime_secs: 0,
+        shell: shell_name,
+        terminal,
+        cpu,
+        load: "",
+        mem_used_kib: 0,
+        mem_total_kib: 0,
+        disk_used_kib: 0,
+        disk_total_kib: 0,
+        user,
+    }
+}
+
+pub fn collect() -> Info needs { std.sys.Host } {
+    if std.os.linux() {
+        return collect_linux()
+    };
+    if std.os.macos() {
+        return collect_macos()
+    };
+    collect_other()
+}

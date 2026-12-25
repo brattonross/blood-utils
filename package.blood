@@ -1,0 +1,7 @@
+Package {
+    name: "grepcompat"
+    version: "0.1.0"
+    src: "."
+    entry: "grepcompat.main"
+    ffi: Ffi {}
+}

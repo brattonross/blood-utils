@@ -1,0 +1,102 @@
+namespace grepcompat
+
+/// Translate GNU grep flags to the ripgrep-style flags bgrep understands, then exec bgrep.
+pub fn translate(words: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(words.len() + 8u64)
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i].clone()
+        if after_dash {
+            out.push(a)
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after_dash = true
+            out.push(a)
+            i += 1u64
+            continue
+        }
+        if a.starts_with("--") {
+            if a == "--extended-regexp" || a == "--recursive" || a == "--basic-regexp" {
+                i += 1u64
+                continue
+            }
+            if a == "--dereference-recursive" {
+                out.push("-L".clone())
+            } else if a == "--silent" {
+                out.push("--quiet".clone())
+            } else if a.starts_with("--colour=") {
+                out.push("--color=${a[9u64..a.len()]}".clone())
+            } else {
+                out.push(a)
+            }
+            i += 1u64
+            continue
+        }
+        if a.len() > 1u64 && a.starts_with("-") {
+            let j: u64 = 1u64
+            while j < a.len() {
+                let c: u8 = a.byte(j)
+                if c == 'E' || c == 'G' || c == 'r' {
+                    j += 1u64
+                    continue
+                }
+                if c == 'R' { out.push("-L".clone()); j += 1u64; continue }
+                if c == 's' { out.push("--no-messages".clone()); j += 1u64; continue }
+                if c == 'h' { out.push("-I".clone()); j += 1u64; continue }
+                if c == 'L' { out.push("--files-without-match".clone()); j += 1u64; continue }
+                if c == 'z' { out.push("--null-data".clone()); j += 1u64; continue }
+                if c == 'Z' { out.push("-0".clone()); j += 1u64; continue }
+                if c == 'e' || c == 'f' || c == 'm' || c == 'A' || c == 'B' || c == 'C' {
+                    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+                    b.push_byte('-')
+                    b.push_byte(c)
+                    out.push(std.text.from_utf8_lossy(b.view_of()))
+                    if j + 1u64 < a.len {
+                        out.push(a[j + 1u64..a.len()].clone())
+                    } else if i + 1u64 < words.len() {
+                        i += 1u64
+                        out.push(words[i].clone())
+                    }
+                    j = a.len()
+                } else {
+                    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+                    b.push_byte('-')
+                    b.push_byte(c)
+                    out.push(std.text.from_utf8_lossy(b.view_of()))
+                    j += 1u64
+                }
+            }
+            i += 1u64
+            continue
+        }
+        out.push(a)
+        i += 1u64
+    }
+    out
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+    let bgrep: str = std.sys.which("bgrep", std.sys.WhichMode.BinaryOnly) ?? "/home/ross/.local/bin/bgrep"
+    let words: Vec<str> = translate(args.view_of())
+    let argv: Vec<str> = Vec.with_capacity(words.len() + 1u64)
+    argv.push("bgrep".clone())
+    for w in move words { argv.push(w) }
+    let env: std.sys.EnvMap = std.sys.Env.snapshot()
+    std.sys.exec_replace(bgrep, argv, env) catch {
+        std.os.Errno { code } => {
+            std.sys.Stdio.eprintln("grepcompat: exec bgrep: ${(std.os.Errno { code }).message()}")
+            return 127u8
+        },
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        let args: Vec<str> = std.os.args()
+        run(args)
+    }
+}

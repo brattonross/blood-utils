@@ -1,0 +1,366 @@
+namespace transfusion
+
+fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+fn keys(xs: [str]) -> Vec<str> {
+    words(xs)
+}
+
+test "score decays across age buckets" {
+    assert score_of(100.0, 1000u64, 1000u64) == 400.0
+    assert score_of(100.0, 1000u64, 1000u64 + 3599u64) == 400.0
+    assert score_of(100.0, 1000u64, 1000u64 + 3600u64) == 200.0
+    assert score_of(100.0, 1000u64, 1000u64 + 86399u64) == 200.0
+    assert score_of(100.0, 1000u64, 1000u64 + 86400u64) == 50.0
+    assert score_of(100.0, 1000u64, 1000u64 + 604799u64) == 50.0
+    assert score_of(100.0, 1000u64, 1000u64 + 604800u64) == 25.0
+    assert score_of(100.0, 1000u64, 500u64) == 400.0
+}
+
+test "score_field and rank_field match the fixed-width database format" {
+    assert score_field(64.5) == "  64.5"
+    assert score_field(0.2) == "   0.2"
+    assert score_field(36.75) == "  36.8"
+    assert score_field(3.25) == "   3.2"
+    assert score_field(10000.0) == "9999.0"
+    assert score_field(-1.0) == "   0.0"
+    assert rank_field(1.0) == "0000001.00"
+    assert rank_field(129.0) == "0000129.00"
+    assert rank_field(0.0) == "0000000.01"
+    assert rank_field(9_999_999.99) == "9999999.99"
+    assert rank_field(1.0e12) == "9999999.99"
+}
+
+test "parse_db_line reads timestamp, rank and paths with spaces, CRLF and blank lines" {
+    let e1: Option<Entry> = parse_db_line("1798033724\t0000129.00\t/home/demo/My Projects")?
+    assert e1 is Option.Some { value: entry } && entry.last_accessed == 1798033724u64 && entry.rank == 129.0
+    assert (e1 ?? Entry { path: "", rank: 0.0, last_accessed: 0u64 }).path == "/home/demo/My Projects"
+    let e2: Option<Entry> = parse_db_line(" 1798033724 0000001.00 /tmp/a\r")?
+    assert (e2 ?? Entry { path: "", rank: 0.0, last_accessed: 0u64 }).path == "/tmp/a"
+    assert parse_db_line("   ")? is Option.None
+    assert parse_db_line("")? is Option.None
+    let low: Option<Entry> = parse_db_line("100\t0000000.00\t/x")?
+    assert (low ?? Entry { path: "", rank: 0.0, last_accessed: 0u64 }).rank == MIN_RANK
+}
+
+test "parse_db rejects malformed lines with its line number" {
+    let bad1: Option<Fault> = try {
+        let _ = parse_db("100\t1.00\t/a\nnope\n")?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    match bad1 {
+        Option.Some { value } => match value {
+            Fault.Malformed { msg } => assert msg.contains("line 2:"),
+            _ => assert false,
+        },
+        Option.None => assert false,
+    }
+    let bad2: Option<Fault> = try {
+        let _ = parse_db("100\tnot-a-rank\t/a\n")?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert bad2 is Option.Some { value: Fault.Malformed { .. } }
+    let bad3: Option<Fault> = try {
+        let _ = parse_db("100\t1.00\n")?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert bad3 is Option.Some { value: Fault.Malformed { .. } }
+}
+
+test "serialize_db round-trips the format with zero padding and two decimals" {
+    let entries: Vec<Entry> = Vec.new()
+    entries.push(Entry { path: "/tmp/a", rank: 2.0, last_accessed: 1000u64 })
+    entries.push(Entry { path: "/tmp/with space", rank: 129.0, last_accessed: 1798033724u64 })
+    let text: str = serialize_db(entries.view_of())
+    assert text == "0000001000\t0000002.00\t/tmp/a\n1798033724\t0000129.00\t/tmp/with space\n"
+    let parsed: Vec<Entry> = parse_db(text)?
+    assert parsed.len() == 2u64
+    assert parsed[0].path == "/tmp/a"
+    assert parsed[1].rank == 129.0
+    assert parsed[1].path == "/tmp/with space"
+}
+
+test "keyword matching searches components from right to left" {
+    assert match_keywords("/foo/bar", keys(["fOo", "bAr"]))
+    assert match_keywords("/foo/bar", keys(["ba"]))
+    assert !match_keywords("/foo/bar", keys(["fo"]))
+    assert !match_keywords("/foo", keys(["foo/"]))
+    assert match_keywords("/foo/bar", keys(["foo/"]))
+    assert !match_keywords("/foo/bar/baz", keys(["foo/"]))
+    assert !match_keywords("/foo", keys(["foo", "/"]))
+    assert match_keywords("/foo/bar", keys(["foo", "/"]))
+    assert match_keywords("/foo/bar/baz", keys(["foo", "/"]))
+    assert match_keywords("/foo/bar", keys(["/", "fo", "/", "ar"]))
+    assert match_keywords("/foo/bar", keys(["oo/ba"]))
+    assert !match_keywords("/foo/bar", keys(["foo", "o", "bar"]))
+    assert !match_keywords("/foo/bar", keys(["/foo/", "/bar"]))
+    assert match_keywords("/foo/baz/bar", keys(["/foo/", "/bar"]))
+    assert match_keywords("/anything", Vec.new<str>())
+}
+
+test "lexical resolution folds dot, dotdot and duplicate separators without touching the filesystem" {
+    assert resolve_lexical("/home/u", "a/../b/./c") == "/home/u/b/c"
+    assert resolve_lexical("/home/u", "/a//b/../c/") == "/a/c"
+    assert resolve_lexical("/home/u", "") == "/home/u"
+    assert resolve_lexical("/home/u", ".") == "/home/u"
+    assert resolve_lexical("/", "../..") == "/"
+    assert resolve_lexical("/home/u", "/../x") == "/x"
+}
+
+test "base directory and exclusion globs match whole paths by component" {
+    assert path_within_base("/a/b", "/a")
+    assert path_within_base("/a", "/a")
+    assert path_within_base("/a/b", "/a/")
+    assert !path_within_base("/ab", "/a")
+    assert path_within_base("/anything", "/")
+    assert glob_match("/home/u", "/home/u")
+    assert glob_match("/home/u/*", "/home/u/child")
+    assert glob_match("/home/u/*", "/home/u/child/grand")
+    assert glob_match("/tmp/a?c", "/tmp/abc")
+    assert is_excluded("/home/u", keys(["/home/u"]))
+    assert !is_excluded("/home/u/child", keys(["/home/u"]))
+    assert is_excluded("/tmp/a\nb", Vec.new<str>())
+}
+
+test "parse_args decodes add, query and remove flags and the -- boundary" {
+    let add: Command = parse_args(words(["add", "--score=2.5", "--", "-weird", "/a"]))?
+    match add {
+        Command.Add { paths, score } => {
+            assert paths.len() == 2u64 && paths[0] == "-weird" && paths[1] == "/a"
+            match score {
+                Option.Some { value } => assert value == 2.5,
+                Option.None => assert false,
+            }
+        },
+        _ => assert false,
+    }
+    let add2: Command = parse_args(words(["add", "-s", "3", "/a"]))?
+    match add2 {
+        Command.Add { score, .. } => match score {
+            Option.Some { value } => assert value == 3.0,
+            Option.None => assert false,
+        },
+        _ => assert false,
+    }
+    let q: Command = parse_args(words(["query", "-as", "--visit", "--exclude", "/cur", "--base-dir=/base", "--", "-kw"]))?
+    match q {
+        Command.Query { keywords, all, score, visit, exclude, base_dir } => {
+            assert all && score && visit
+            assert keywords.len() == 1u64 && keywords[0] == "-kw"
+            assert exclude is Option.Some { value: excluded } && excluded == "/cur"
+            assert base_dir is Option.Some { value: base } && base == "/base"
+        },
+        _ => assert false,
+    }
+    let removed_list: Option<Fault> = try {
+        let _ = parse_args(words(["query", "--list"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert removed_list is Option.Some { value: Fault.Usage { .. } }
+    let removed_interactive: Option<Fault> = try {
+        let _ = parse_args(words(["query", "--interactive"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert removed_interactive is Option.Some { value: Fault.Usage { .. } }
+    let r: Command = parse_args(words(["remove", "--", "-dir"]))?
+    match r {
+        Command.Remove { paths } => assert paths.len() == 1u64 && paths[0] == "-dir",
+        _ => assert false,
+    }
+    let i: Command = parse_args(words(["init", "fish", "--hook=prompt"]))?
+    match i {
+        Command.Init { shell, hook } => {
+            assert shell == "fish" && hook == "prompt"
+        },
+        _ => assert false,
+    }
+    let bad_init: Option<Fault> = try {
+        let _ = parse_args(words(["init", "fish", "--no-cmd"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert bad_init is Option.Some { value: Fault.Usage { .. } }
+    let bad: Option<Fault> = try {
+        let _ = parse_args(words(["query", "--nope"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert bad is Option.Some { value: Fault.Usage { .. } }
+    let bad2: Option<Fault> = try {
+        let _ = parse_args(words(["add"]))?
+        Option.None
+    } catch {
+        f => Option.Some { value: f }
+    }
+    assert bad2 is Option.Some { value: Fault.Usage { .. } }
+}
+
+test "render_fish produces shell integration for arbitrary queries and hooks" {
+    let fish_script: str = render_fish("pwd")
+    assert fish_script.contains(r#"command tf add -- $PWD"#)
+    assert fish_script.contains("--visit")
+    assert fish_script.contains("__transfusion_skip_hook")
+    assert fish_script.contains("--on-variable PWD")
+    assert fish_script.contains("function tf")
+    assert fish_script.contains(r#"command tf $argv"#)
+    assert fish_script.contains(r#"__transfusion_z $argv"#)
+    assert fish_script.contains("complete --command tf")
+    assert fish_script.contains(r#"return $retval"#)
+    assert fish_script.contains(r#"disown $last_pid"#)
+    assert !fish_script.contains("--list")
+    assert !fish_script.contains("--interactive")
+    assert !fish_script.contains("builtin commandline --replace")
+    assert fish_script.contains("--dry-run") && fish_script.contains("--repair")
+    assert fish_script.contains("bash fish zsh")
+    assert !fish_script.contains("alias z=")
+    assert !fish_script.contains("alias zi=")
+    assert !fish_script.contains("__transfusion_zi")
+    assert !fish_script.contains("@CMD@")
+    let prompt_script: str = render_fish("prompt")
+    assert prompt_script.contains("--on-event fish_prompt")
+    assert prompt_script.contains("function tf")
+    let none_script: str = render_fish("none")
+    assert !none_script.contains("__transfusion_hook")
+    assert none_script.contains("function __transfusion_z")
+    assert none_script.contains("function tf")
+    let bash_script: str = render_bash("pwd")
+    assert bash_script.contains("tf() {")
+    assert bash_script.contains(r#"command tf "$@""#)
+    assert bash_script.contains("__transfusion_z()")
+    assert bash_script.contains("__transfusion_last_pwd")
+    assert bash_script.contains("--visit")
+    assert bash_script.contains(r#"disown $!"#)
+    assert !bash_script.contains("--list")
+    assert !bash_script.contains("--interactive")
+    assert bash_script.contains("complete -F __transfusion_complete tf")
+    assert bash_script.contains("add|doctor|init|prune|query|remove")
+    assert !bash_script.contains("alias z=")
+    assert !bash_script.contains("__transfusion_zi")
+    let zsh_script: str = render_zsh("pwd")
+    assert zsh_script.contains("tf() {")
+    assert zsh_script.contains(r#"command tf "$@""#)
+    assert zsh_script.contains("add-zsh-hook chpwd __transfusion_hook")
+    assert zsh_script.contains("compdef __transfusion_complete tf")
+    assert zsh_script.contains("add|doctor|init|prune|query|remove")
+    assert zsh_script.contains("--visit")
+    assert zsh_script.contains("__transfusion_skip_hook")
+    assert zsh_script.contains("&!")
+    assert !zsh_script.contains("--list")
+    assert !zsh_script.contains("--interactive")
+    assert !zsh_script.contains("alias z=")
+    assert !zsh_script.contains("__transfusion_zi")
+}
+
+test "age_entries scales over-budget ranks and drops entries below one" {
+    let entries: Vec<Entry> = Vec.new()
+    entries.push(Entry { path: "/a", rank: 100.0, last_accessed: 0u64 })
+    entries.push(Entry { path: "/b", rank: 100.0, last_accessed: 0u64 })
+    let aged: Vec<Entry> = age_entries(move entries, 100.0)
+    assert aged.len() == 2u64
+    assert std.f64.abs(aged[0].rank - 45.0) < 0.000001
+    assert std.f64.abs(aged[1].rank - 45.0) < 0.000001
+    let small: Vec<Entry> = Vec.new()
+    small.push(Entry { path: "/a", rank: 100.0, last_accessed: 0u64 })
+    small.push(Entry { path: "/b", rank: 1.0, last_accessed: 0u64 })
+    let aged2: Vec<Entry> = age_entries(move small, 1.0)
+    assert aged2.len() == 0u64
+}
+
+test "run_at adds, queries, scores, base-filters, excludes and removes against a temp database" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("transfusion-e2e")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        let proj_a: str = "$root/a/project"
+        let proj_b: str = "$root/b/other"
+        std.sys.Fs.make_dir_all(proj_a.clone())?
+        std.sys.Fs.make_dir_all(proj_b.clone())?
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
+        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
+        std.sys.Env.Test.unset("TF_MAXAGE")
+        std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
+
+        assert run_at(words(["add", proj_a.clone()]), 1000u64) == 0u8
+        assert run_at(words(["add", home.clone()]), 1000u64) == 0u8
+        assert run_at(words(["add", proj_a.clone()]), 1000u64) == 0u8
+        assert run_at(words(["add", "--score", "2", proj_b.clone()]), 2000u64) == 0u8
+        let db_text: str = std.sys.Fs.read_text("$data/db.txt")?
+        assert db_text == "0000001000\t0000002.00\t$proj_a\n0000002000\t0000002.00\t$proj_b\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query", "proj"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "$proj_a\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query", "--score", "proj"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "   8.0 $proj_a\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query", "--base-dir", "$root/a"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "$proj_a\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query", "--exclude", proj_b.clone(), "r"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "$proj_a\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(words(["query", "--exclude", proj_a.clone(), "project"]), 2000u64) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("already in the only match")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["remove", proj_b.clone()]), 2000u64) == 0u8
+        assert run_at(words(["query", "other"]), 2000u64) == 1u8
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(words(["remove", proj_b.clone()]), 2000u64) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("path not found in database")
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(words(["add", "$root/missing"]), 2000u64) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("not a directory")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["--version"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "tf 0.1.0\n"
+        assert run_at(words(["nope"]), 2000u64) == 2u8
+    }
+}
+
+test "run_at query --all keeps missing directories and a missing database is empty" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("transfusion-all")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        let gone: str = "$root/gone"
+        std.sys.Fs.make_dir_all(gone.clone())?
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
+        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Env.Test.unset("TF_MAXAGE")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query"]), 100u64) == 1u8
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert run_at(words(["add", gone.clone()]), 1000u64) == 0u8
+        std.sys.Fs.remove_tree(gone.clone())?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query"]), 1000u64) == 1u8
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(words(["query", "--all"]), 1000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "$gone\n"
+    }
+}

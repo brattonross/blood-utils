@@ -1,0 +1,172 @@
+namespace transfusion
+
+priv const PATH_ALPHABET: str = "abcXYZ012 ._-+"
+
+priv fn gen_path(mut t: std.Tape) -> str {
+    let out: str = "/"
+    let segs: u64 = t.uint_span(1u64, 4u64)
+    for si in 0u64..segs {
+        if si > 0u64 { out.push("/") }
+        let len: u64 = t.uint_span(1u64, 10u64)
+        for _ in 0u64..len {
+            let idx: u64 = t.pick(PATH_ALPHABET.len())
+            out.push_byte(PATH_ALPHABET.byte(idx) & 127u8)
+        }
+    }
+    out
+}
+
+test "property: random databases serialize and parse back identically" {
+    let seed: u64 = 0x627a_6f78_6964_6531u64
+    let i: u64 = 0u64
+    while i < 2000u64 {
+        let t: std.Tape = std.tape.fresh(seed + i)
+        let n: u64 = t.uint_span(0u64, 12u64)
+        let entries: Vec<Entry> = Vec.with_capacity(n)
+        for _ in 0u64..n {
+            let cents: u64 = t.uint_span(1u64, 999_999_999u64)
+            let ts: u64 = t.uint_span(0u64, 2_000_000_000u64)
+            entries.push(Entry {
+                path: gen_path(mut t),
+                rank: cents.to_f64() / 100.0,
+                last_accessed: ts,
+            })
+        }
+        let text: str = serialize_db(entries.view_of())
+        let parsed: Vec<Entry> = parse_db(text.clone()) ?? Vec.new()
+        assert parsed.len() == entries.len()
+        for j in 0u64..entries.len() {
+            assert parsed[j].path == entries[j].path
+            assert parsed[j].last_accessed == entries[j].last_accessed
+            assert rank_field(parsed[j].rank) == rank_field(entries[j].rank)
+        }
+        assert serialize_db(parsed.view_of()) == text
+        i = i + 1u64
+    }
+}
+
+test "property: arbitrary ascii database text never traps the parser" {
+    let seed: u64 = 0x627a_6f78_6964_6532u64
+    let i: u64 = 0u64
+    while i < 5000u64 {
+        let t: std.Tape = std.tape.fresh(seed + i)
+        let text: str = t.ascii(160u64)
+        let entries: Vec<Entry> = parse_db(text.clone()) ?? Vec.new()
+        let _ = serialize_db(entries.view_of())
+        assert entries.len() <= text.len() + 1u64
+        i = i + 1u64
+    }
+}
+
+test "property: arbitrary CLI argument words either parse or fail with a usage fault" {
+    let vocabulary: [str; 22] = [
+        "add", "query", "remove", "prune", "doctor", "init", "fish", "bash", "zsh",
+        "--help", "-h", "--version", "-V", "--score", "-s", "--visit",
+        "-a", "--all", "--exclude", "--", "--dry-run", "--repair",
+    ]
+    let seed: u64 = 0x627a_6f78_6964_6533u64
+    let i: u64 = 0u64
+    while i < 4000u64 {
+        let t: std.Tape = std.tape.fresh(seed + i)
+        let n: u64 = t.uint_span(0u64, 8u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0u64..n {
+            if t.bool() {
+                let idx: u64 = t.pick(vocabulary.len())
+                args.push(vocabulary[idx].clone())
+            } else {
+                args.push(t.ascii(16u64))
+            }
+        }
+        let parsed: Result<Command, Fault> = try {
+            Result.Ok { value: parse_args(args)? }
+        } catch {
+            f => Result.Err { error: f },
+        }
+        let ok: bool = match parsed {
+            Result.Ok { value } => match value {
+                Command.Init { hook, .. } => hook == "pwd" || hook == "prompt" || hook == "none",
+                _ => true,
+            },
+            Result.Err { error } => match error {
+                Fault.Usage { .. } => true,
+                Fault.Unsupported { .. } => true,
+                Fault.Io { .. } => false,
+                Fault.Malformed { .. } => false,
+                Fault.NotFound => false,
+                Fault.AlreadyOnly => false,
+                Fault.NotDir { .. } => false,
+                Fault.NotInDb { .. } => false,
+            },
+        }
+        assert ok
+        i = i + 1u64
+    }
+}
+
+test "property: score is positive, rank-linear, and non-increasing with age" {
+    let seed: u64 = 0x627a_6f78_6964_6534u64
+    let i: u64 = 0u64
+    while i < 3000u64 {
+        let t: std.Tape = std.tape.fresh(seed + i)
+        let cents: u64 = t.uint_span(1u64, 9_999_999u64)
+        let rank: f64 = cents.to_f64() / 100.0
+        let now: u64 = t.uint_span(0u64, 2_000_000_000u64)
+        let age: u64 = t.uint_span(0u64, 3_000_000u64)
+        let last: u64 = if now > age { now - age } else { 0u64 }
+        let s1: f64 = score_of(rank, last, now)
+        let s2: f64 = score_of(rank * 2.0, last, now)
+        assert s1 > 0.0
+        assert std.f64.abs(s2 - s1 * 2.0) <= std.f64.abs(s1) * 0.000000001 + 0.000000001
+        let older_age: u64 = age + t.uint_span(0u64, 100_000u64)
+        let older_last: u64 = if now > older_age { now - older_age } else { 0u64 }
+        let s3: f64 = score_of(rank, older_last, now)
+        assert s3 <= s1
+        i = i + 1u64
+    }
+}
+
+test "property: lexical path resolution is absolute, normalized and idempotent" {
+    let seed: u64 = 0x627a_6f78_6964_6535u64
+    let i: u64 = 0u64
+    while i < 3000u64 {
+        let t: std.Tape = std.tape.fresh(seed + i)
+        let cwd: str = gen_path(mut t)
+        let rel: str = gen_path(mut t)
+        let rel_body: str = if rel.len() > 1u64 { rel[1u64..rel.len()].clone() } else { rel.clone() }
+        let joined: str = if t.bool() { rel.clone() } else { rel_body }
+        let got: str = resolve_lexical(cwd, joined)
+        assert got.starts_with("/")
+        assert !(got.len() > 1u64 && got.ends_with("/"))
+        assert !got.contains("//")
+        assert !got.contains("/./")
+        assert !got.contains("/../")
+        assert got != "/."
+        assert got != "/.."
+        assert resolve_lexical("/different", got) == got
+        i = i + 1u64
+    }
+}
+
+test "property: keyword matching obeys append, prefix and empty-query invariants" {
+    let seed: u64 = 0x627a_6f78_6964_6536u64
+    let i: u64 = 0u64
+    while i < 3000u64 {
+        let t: std.Tape = std.tape.fresh(seed + i)
+        let path: str = gen_path(mut t)
+        let key: str = t.ascii(6u64)
+        let check: bool = if key.contains("/") || key.len() == 0u64 {
+            true
+        } else {
+            let with_key: Vec<str> = Vec.new()
+            with_key.push(key.clone())
+            let appended: str = path.clone()
+            appended.push("/")
+            appended.push(key.clone())
+            match_keywords(path.clone(), Vec.new<str>())
+                && match_keywords(appended, with_key)
+        }
+        assert check
+        i = i + 1u64
+    }
+}

@@ -1,0 +1,306 @@
+namespace transfusion
+
+const MAIN_HELP: str = "tf - remember and jump between directories\n\nUsage: tf <COMMAND>\n\nCommands:\n  add     record a directory or increase its weight\n  doctor  check or repair the database\n  init    print shell integration code\n  prune   remove directories that no longer exist\n  query   rank matching directories\n  remove  forget directories\n\nOptions:\n  -h, --help     print this help\n  -V, --version  print the version\n\nEnvironment:\n  TF_DATA_DIR          absolute directory holding the database\n  TF_EXCLUDE_DIRS      colon-separated path globs to ignore\n  TF_MAXAGE            rank budget used when pruning entries (0 disables)\n  TF_RESOLVE_SYMLINKS  set to 1 to canonicalize directories when adding\n"
+
+const ADD_HELP: str = "tf-add - record a directory or increase its weight\n\nUsage: tf add [OPTIONS] <PATHS>...\n\nArguments:\n  <PATHS>...  directories to record\n\nOptions:\n  -s, --score <SCORE>  weight added to each directory\n  -h, --help           print this help\n  -V, --version        print the version\n"
+
+const QUERY_HELP: str = "tf-query - rank matching directories\n\nUsage: tf query [OPTIONS] [KEYWORDS]...\n\nArguments:\n  [KEYWORDS]...  words that narrow the match\n\nOptions:\n  -a, --all              include directories that no longer exist\n  -s, --score            include the score column\n      --visit            record the selected directory as accessed\n      --exclude <path>   omit this path from results\n      --base-dir <path>  restrict results to this tree\n  -h, --help             print this help\n  -V, --version          print the version\n"
+
+const REMOVE_HELP: str = "tf-remove - forget directories\n\nUsage: tf remove [PATHS]...\n\nArguments:\n  [PATHS]...  directories to forget\n\nOptions:\n  -h, --help     print this help\n  -V, --version  print the version\n"
+
+const INIT_HELP: str = "tf-init - print shell integration code\n\nUsage: tf init [OPTIONS] <SHELL>\n\nArguments:\n  <SHELL>  target shell: bash, fish or zsh\n\nOptions:\n      --hook <HOOK>  when to record directories: pwd, prompt or none [default: pwd]\n  -h, --help         print this help\n  -V, --version      print the version\n"
+
+const PRUNE_HELP: str = "tf-prune - remove directories that no longer exist\n\nUsage: tf prune [OPTIONS]\n\nOptions:\n      --dry-run  print missing directories without changing the database\n  -h, --help     print this help\n  -V, --version  print the version\n"
+
+const DOCTOR_HELP: str = "tf-doctor - check or repair the database\n\nUsage: tf doctor [OPTIONS]\n\nOptions:\n      --repair   back up a corrupt database and keep its valid entries\n  -h, --help     print this help\n  -V, --version  print the version\n"
+
+priv fn parse_score_text(text: str, cmd: str) -> f64 fails { Fault } {
+    let value: f64 = try {
+        std.num.parse_f64(text)?
+    } catch {
+        _ => fail Fault.Usage { msg: "$cmd: invalid score '$text'" },
+    }
+    if std.f64.is_nan(value) || std.f64.is_infinite(value) {
+        fail Fault.Usage { msg: "$cmd: invalid score '$text'" }
+    }
+    value
+}
+
+priv fn parse_flag_value(args: [str], i: u64, flag: str) -> (str, u64) fails { Fault } {
+    if i >= args.len() {
+        fail Fault.Usage { msg: "$flag requires a value" }
+    }
+    (args[i].clone(), i + 1u64)
+}
+
+priv fn parse_args(args: Vec<str>) -> Command fails { Fault } {
+    if args.len() == 0u64 {
+        fail Fault.Usage { msg: "missing command" }
+    }
+    let first: str = args[0].clone()
+    if first == "-h" || first == "--help" {
+        return Command.Show { text: MAIN_HELP }
+    }
+    if first == "-V" || first == "--version" {
+        return Command.Show { text: "$VERSION\n" }
+    }
+    let rest: Vec<str> = args.slice(1u64, args.len())
+    if first == "add" {
+        return parse_add(rest)?
+    } else if first == "query" {
+        return parse_query(rest)?
+    } else if first == "remove" {
+        return parse_remove(rest)?
+    } else if first == "prune" {
+        return parse_prune(rest)?
+    } else if first == "doctor" {
+        return parse_doctor(rest)?
+    } else if first == "init" {
+        return parse_init(rest)?
+    }
+    fail Fault.Usage { msg: "unrecognized subcommand '$first'" }
+}
+
+priv fn parse_add(args: Vec<str>) -> Command fails { Fault } {
+    let paths: Vec<str> = Vec.new()
+    let score: Option<f64> = Option.None
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: ADD_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && (a == "-s" || a == "--score") {
+            let pair: (str, u64) = parse_flag_value(args.view_of(), i, a)?
+            i = pair.1
+            score = Option.Some { value: parse_score_text(pair.0, "add")? }
+            continue
+        }
+        if !after_dash && a.starts_with("--score=") {
+            let value_text: str = a[8u64..a.len()].clone()
+            score = Option.Some { value: parse_score_text(value_text, "add")? }
+            continue
+        }
+        if !after_dash && a.starts_with("-s") && a.len() > 2u64 {
+            let value_text: str = a[2u64..a.len()].clone()
+            score = Option.Some { value: parse_score_text(value_text, "add")? }
+            continue
+        }
+        if !after_dash && a.len() > 1u64 && a.starts_with("-") {
+            fail Fault.Usage { msg: "add: unexpected argument '$a'" }
+        }
+        paths.push(a)
+    }
+    if paths.len() == 0u64 {
+        fail Fault.Usage { msg: "add: at least one path is required" }
+    }
+    Command.Add { paths, score }
+}
+
+priv fn parse_query(args: Vec<str>) -> Command fails { Fault } {
+    let keywords: Vec<str> = Vec.new()
+    let all: bool = false
+    let score: bool = false
+    let visit: bool = false
+    let exclude: Option<str> = Option.None
+    let base_dir: Option<str> = Option.None
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: QUERY_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a == "--all" {
+            all = true
+            continue
+        }
+        if !after_dash && a == "--score" {
+            score = true
+            continue
+        }
+        if !after_dash && a == "--visit" {
+            visit = true
+            continue
+        }
+        if !after_dash && (a == "--exclude" || a == "--base-dir") {
+            let pair: (str, u64) = parse_flag_value(args.view_of(), i, a)?
+            i = pair.1
+            if a == "--exclude" {
+                exclude = Option.Some { value: pair.0 }
+            } else {
+                base_dir = Option.Some { value: pair.0 }
+            }
+            continue
+        }
+        if !after_dash && a.starts_with("--exclude=") {
+            exclude = Option.Some { value: a[10u64..a.len()].clone() }
+            continue
+        }
+        if !after_dash && a.starts_with("--base-dir=") {
+            base_dir = Option.Some { value: a[11u64..a.len()].clone() }
+            continue
+        }
+        if !after_dash && a.len() > 1u64 && a.starts_with("-") && !a.starts_with("--") {
+            let j: u64 = 1u64
+            while j < a.len() {
+                let flag: u8 = a.byte(j)
+                if flag == 97u8 {
+                    all = true
+                } else if flag == 115u8 {
+                    score = true
+                } else {
+                    fail Fault.Usage { msg: "query: unexpected argument '$a'" }
+                }
+                j = j + 1u64
+            }
+            continue
+        }
+        if !after_dash && a.len() > 1u64 && a.starts_with("-") {
+            fail Fault.Usage { msg: "query: unexpected argument '$a'" }
+        }
+        keywords.push(a)
+    }
+    Command.Query { keywords, all, score, visit, exclude, base_dir }
+}
+
+priv fn parse_remove(args: Vec<str>) -> Command fails { Fault } {
+    let paths: Vec<str> = Vec.new()
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: REMOVE_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a.len() > 1u64 && a.starts_with("-") {
+            fail Fault.Usage { msg: "remove: unexpected argument '$a'" }
+        }
+        paths.push(a)
+    }
+    Command.Remove { paths }
+}
+
+priv fn parse_prune(args: Vec<str>) -> Command fails { Fault } {
+    let dry_run: bool = false
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: PRUNE_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a == "--dry-run" {
+            dry_run = true
+            continue
+        }
+        fail Fault.Usage { msg: "prune: unexpected argument '$a'" }
+    }
+    Command.Prune { dry_run }
+}
+
+priv fn parse_doctor(args: Vec<str>) -> Command fails { Fault } {
+    let repair: bool = false
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: DOCTOR_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a == "--repair" {
+            repair = true
+            continue
+        }
+        fail Fault.Usage { msg: "doctor: unexpected argument '$a'" }
+    }
+    Command.Doctor { repair }
+}
+
+priv fn parse_init(args: Vec<str>) -> Command fails { Fault } {
+    let shell: str = ""
+    let have_shell: bool = false
+    let hook: str = "pwd"
+    let after_dash: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        i = i + 1u64
+        if !after_dash && a == "--" {
+            after_dash = true
+            continue
+        }
+        if !after_dash && (a == "-h" || a == "--help") {
+            return Command.Show { text: INIT_HELP }
+        }
+        if !after_dash && (a == "-V" || a == "--version") {
+            return Command.Show { text: "$VERSION\n" }
+        }
+        if !after_dash && a == "--hook" {
+            let pair: (str, u64) = parse_flag_value(args.view_of(), i, a)?
+            i = pair.1
+            hook = pair.0
+            continue
+        }
+        if !after_dash && a.starts_with("--hook=") {
+            hook = a[7u64..a.len()].clone()
+            continue
+        }
+        if !after_dash && a.len() > 1u64 && a.starts_with("-") {
+            fail Fault.Usage { msg: "init: unexpected argument '$a'" }
+        }
+        if have_shell {
+            fail Fault.Usage { msg: "init: unexpected argument '$a'" }
+        }
+        shell = a
+        have_shell = true
+    }
+    if !have_shell {
+        fail Fault.Usage { msg: "init: a shell is required" }
+    }
+    if !(hook == "pwd" || hook == "prompt" || hook == "none") {
+        fail Fault.Usage { msg: "init: invalid hook '$hook'" }
+    }
+    Command.Init { shell, hook }
+}

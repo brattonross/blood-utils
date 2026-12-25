@@ -1,0 +1,125 @@
+namespace transfusion
+
+priv fn env_var(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var(name)
+}
+
+priv fn env_flag(name: str) -> bool needs { std.sys.Env } {
+    match env_var(name) {
+        Option.Some { value } => value == "1",
+        Option.None => false,
+    }
+}
+
+priv fn home_dir() -> Option<str> needs { std.sys.Env } {
+    match env_var("HOME") {
+        Option.Some { value } => if value.len() > 0u64 { Option.Some { value } } else { Option.None },
+        Option.None => Option.None,
+    }
+}
+
+priv fn data_dir() -> str needs { std.sys.Env } fails { Fault } {
+    match env_var("TF_DATA_DIR") {
+        Option.Some { value } => {
+            if !std.path.is_abs(value) {
+                fail Fault.Unsupported { msg: "TF_DATA_DIR must be an absolute path" }
+            }
+            value
+        },
+        Option.None => {
+            match env_var("XDG_DATA_HOME") {
+                Option.Some { value } => {
+                    if std.path.is_abs(value) && value.len() > 0u64 {
+                        return std.path.join(value, "transfusion")
+                    }
+                },
+                Option.None => (),
+            }
+            match home_dir() {
+                Option.Some { value } => std.path.join(std.path.join(value, ".local"), "share/transfusion"),
+                Option.None => fail Fault.Unsupported { msg: "could not find data directory, please set TF_DATA_DIR manually" },
+            }
+        },
+    }
+}
+
+priv fn maxage() -> f64 needs { std.sys.Env } fails { Fault } {
+    match env_var("TF_MAXAGE") {
+        Option.Some { value } => {
+            let n: u64 = try {
+                std.num.parse_u64(value)?
+            } catch {
+                _ => fail Fault.Unsupported { msg: "unable to parse TF_MAXAGE as integer: '$value'" },
+            }
+            n.to_f64()
+        },
+        Option.None => DEFAULT_MAXAGE,
+    }
+}
+
+priv fn glob_match(pattern: str, text: str) -> bool {
+    let p: u64 = 0u64
+    let t: u64 = 0u64
+    let star_p: u64 = 0u64
+    let star_t: u64 = 0u64
+    let has_star: bool = false
+    while t < text.len() {
+        if p < pattern.len() && (pattern.byte(p) == 63u8 || pattern.byte(p) == text.byte(t)) {
+            p = p + 1u64
+            t = t + 1u64
+        } else if p < pattern.len() && pattern.byte(p) == 42u8 {
+            has_star = true
+            star_p = p
+            star_t = t
+            p = p + 1u64
+        } else if has_star {
+            p = star_p + 1u64
+            star_t = star_t + 1u64
+            t = star_t
+        } else {
+            return false
+        }
+    }
+    while p < pattern.len() && pattern.byte(p) == 42u8 { p = p + 1u64 }
+    p == pattern.len()
+}
+
+priv fn exclude_patterns() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    match env_var("TF_EXCLUDE_DIRS") {
+        Option.Some { value } => {
+            for part in std.text.split(value, ":") {
+                if part.len() > 0u64 { out.push(part.clone()) }
+            }
+        },
+        Option.None => {
+            match home_dir() {
+                Option.Some { value } => out.push(value),
+                Option.None => (),
+            }
+        },
+    }
+    out
+}
+
+priv fn pattern_has_wildcard(pattern: str) -> bool {
+    let i: u64 = 0u64
+    while i < pattern.len() {
+        let b: u8 = pattern.byte(i)
+        if b == 42u8 || b == 63u8 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn is_excluded(path: str, patterns: [str]) -> bool {
+    if path.contains("\n") || path.contains("\r") { return true }
+    for pat in patterns {
+        if pattern_has_wildcard(pat) {
+            if glob_match(pat, path) { return true }
+        } else if path == pat {
+            return true
+        }
+    }
+    false
+}

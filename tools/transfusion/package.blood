@@ -1,0 +1,6 @@
+Package {
+    name: "transfusion"
+    src: "."
+    entry: "transfusion.main"
+    ffi: Ffi {}
+}

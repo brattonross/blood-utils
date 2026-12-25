@@ -1,0 +1,79 @@
+namespace transfusion
+
+priv fn execute(cmd: Command, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { Fault } {
+    match cmd {
+        Command.Show { text } => emit_text(text)?,
+        Command.Add { paths, score } => run_add(paths, score, now)?,
+        Command.Query { keywords, all, score, visit, exclude, base_dir } => run_query(keywords, all, score, visit, exclude, base_dir, now)?,
+        Command.Remove { paths } => run_remove(paths)?,
+        Command.Prune { dry_run } => run_prune(dry_run)?,
+        Command.Doctor { repair } => run_doctor(repair)?,
+        Command.Init { shell, hook } => {
+            let text: str = render_init(shell, hook)?
+            emit_text(text)?
+        },
+    }
+}
+
+priv fn report(f: Fault) -> u8 needs { std.sys.Stdio } {
+    match f {
+        Fault.Usage { msg } => {
+            std.sys.Stdio.eprintln("tf: $msg")
+            2u8
+        },
+        Fault.Io { kind, path } => {
+            let msg: str = std.sys.IoKind.message(kind)
+            std.sys.Stdio.eprintln("tf: $path: $msg")
+            1u8
+        },
+        Fault.Malformed { msg } => {
+            std.sys.Stdio.eprintln("tf: could not parse database: $msg")
+            1u8
+        },
+        Fault.NotFound => {
+            std.sys.Stdio.eprintln("tf: no match found")
+            1u8
+        },
+        Fault.AlreadyOnly => {
+            std.sys.Stdio.eprintln("tf: you are already in the only match")
+            1u8
+        },
+        Fault.NotDir { path } => {
+            std.sys.Stdio.eprintln("tf: not a directory: $path")
+            1u8
+        },
+        Fault.NotInDb { path } => {
+            std.sys.Stdio.eprintln("tf: path not found in database: $path")
+            1u8
+        },
+        Fault.Unsupported { msg } => {
+            std.sys.Stdio.eprintln("tf: $msg")
+            1u8
+        },
+    }
+}
+
+pub fn run_at(args: Vec<str>, now: u64) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let cmd: Command = try {
+        parse_args(args)?
+    } catch {
+        f => return report(f),
+    }
+    try {
+        execute(cmd, now)?
+        0u8
+    } catch {
+        f => report(f),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        std.sys.Process.ignore_sigpipe()
+        let args: Vec<str> = std.os.args()
+        let ns: i64 = std.sys.Clock.wall().ns
+        let secs_i: i64 = ns / 1_000_000_000i64
+        let now: u64 = if secs_i < 0i64 { 0u64 } else { secs_i.to_u64() }
+        run_at(args, now)
+    }
+}

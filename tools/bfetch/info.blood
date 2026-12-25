@@ -2,6 +2,7 @@ namespace bfetch
 
 pub struct Info {
     pub os: str
+    pub os_id: str
     pub host: str
     pub kernel: str
     pub uptime_secs: u64

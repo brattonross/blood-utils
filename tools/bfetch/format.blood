@@ -116,16 +116,6 @@ pub fn pad_right(s: str, width: u64) -> str {
     "$s${std.text.repeat(" ", width - s.len())}"
 }
 
-pub fn logo_lines() -> Vec<str> {
-    let lines: Vec<str> = Vec.new()
-    lines.push(" _     __    _       _")
-    lines.push("| |__ / _|  | |_ ___| |__")
-    lines.push("| '_ \\ |_   | __/ _ \\ '_ \\")
-    lines.push("| |_) |  |  | ||  __/ | | |")
-    lines.push("|_.__/|_|   \\__\\___|_| |_|")
-    lines
-}
-
 pub fn logo_width(lines: [str]) -> u64 {
     let width: u64 = 0
     for line in lines {
@@ -205,22 +195,20 @@ pub fn render_pretty(info: Info, opts: RenderOptions) -> str {
         };
         return out.to_str() ?? ""
     };
-    let art: Vec<str> = logo_lines()
-    let width: u64 = logo_width(art)
-    let total: u64 = if info_lines.len() > art.len() { info_lines.len() } else { art.len() }
-    let codes: Vec<u64> = Vec.new()
-    codes.push(51)
-    codes.push(45)
-    codes.push(39)
-    codes.push(33)
-    codes.push(27)
+    let logo: Logo = logo_for(info.os_id, info.os)
+    let width: u64 = logo_width(logo.lines)
+    let total: u64 = if info_lines.len() > logo.lines.len() { info_lines.len() } else { logo.lines.len() }
     for i in 0..total {
         let has_right: bool = i < info_lines.len()
-        if i < art.len() {
-            let a: str = art[i].clone()
+        if i < logo.lines.len() {
+            let a: str = logo.lines[i].clone()
             let pad: u64 = if width > a.len() { width - a.len() } else { 0 }
             if color {
-                let code: u64 = codes[i]
+                let code: u64 = if logo.colors.len() == 0 {
+                    51
+                } else {
+                    logo.colors[i % logo.colors.len()]
+                }
                 out.push_str("\x1b[38;5;${code}m")
                 out.push_str(a)
                 out.push_str("\x1b[0m")

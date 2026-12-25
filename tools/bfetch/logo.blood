@@ -1,0 +1,103 @@
+namespace bfetch
+
+pub struct Logo {
+    pub lines: Vec<str>
+    pub colors: Vec<u64>
+}
+
+priv fn make_logo(lines: [str], colors: [u64]) -> Logo {
+    let out: Vec<str> = Vec.new()
+    for line in lines {
+        out.push(line.clone())
+    };
+    let palette: Vec<u64> = Vec.new()
+    for color in colors {
+        palette.push(color)
+    };
+    Logo { lines: out, colors: palette }
+}
+
+priv fn arch_logo() -> Logo {
+    make_logo(
+        [
+            "      /\\",
+            "     /  \\",
+            "    /    \\",
+            "   /      \\",
+            "  /   ,,   \\",
+            " /   |  |   \\",
+            "/_-''    ''-_\\",
+        ],
+        [51, 45, 39, 33, 27],
+    )
+}
+
+priv fn nixos_logo() -> Logo {
+    make_logo(
+        [
+            "        __    ____    __",
+            "       /  \\   \\   \\  /  \\",
+            "       \\   \\   \\   \\/   /",
+            "     ___\\   \\___\\      /",
+            "    /            \\    /   /\\",
+            "   /______________\\   \\  /  \\",
+            "        /   /      \\   \\/   /",
+            " ______/   /        \\  /   /___",
+            "/         /          \\/        \\",
+            "\\____    /\\          /   ______/",
+            "    /   /  \\        /   /",
+            "   /   /\\   \\______/___/_____",
+            "   \\  /  \\   \\              /",
+            "    \\/   /    \\____    ____/",
+            "        /      \\   \\   \\",
+            "       /   /\\   \\   \\   \\",
+            "       \\__/  \\___\\   \\__/",
+        ],
+        [39, 45, 51, 44, 38, 32],
+    )
+}
+
+priv fn macos_logo() -> Logo {
+    make_logo(
+        [
+            "        .:'",
+            "    __ :'__",
+            " .'`__`-'__``.",
+            ":__________.-'",
+            ":_________:",
+            " :_________`-;",
+            "  `.__.-.__.'",
+        ],
+        [255, 254, 250, 248, 39, 45, 51],
+    )
+}
+
+priv fn linux_logo() -> Logo {
+    make_logo(
+        [
+            "    ___",
+            "   (.. \\",
+            "   (<> |",
+            "  //  \\ \\",
+            " ( |  | /|",
+            "_/\\ __)/_)",
+            "\\/-____\\/",
+        ],
+        [33, 39, 45, 51, 39, 33, 45],
+    )
+}
+
+pub fn logo_for(os_id: str, os_name: str) -> Logo {
+    let id: str = std.text.ascii_lower_str(os_id.trim())
+    let name: str = std.text.ascii_lower_str(os_name.trim())
+    if id == "arch" || id.starts_with("arch") || name.contains("arch") {
+        return arch_logo()
+    };
+    if id == "nixos" || id.starts_with("nixos") || name.contains("nixos") {
+        return nixos_logo()
+    };
+    if id == "macos" || id == "darwin" || id == "osx" || name.contains("macos") || name.contains("mac os") || name.contains("os x") {
+        return macos_logo()
+    };
+    linux_logo()
+}

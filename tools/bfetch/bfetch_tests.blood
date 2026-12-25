@@ -3,6 +3,7 @@ namespace bfetch
 priv fn sample() -> Info {
     Info {
         os: "Arch Linux",
+        os_id: "arch",
         host: "ness",
         kernel: "6.8.0-test",
         uptime_secs: 93784,
@@ -21,6 +22,7 @@ priv fn sample() -> Info {
 priv fn empty_info() -> Info {
     Info {
         os: "",
+        os_id: "",
         host: "",
         kernel: "",
         uptime_secs: 0,
@@ -79,6 +81,35 @@ test "os-release falls back to NAME and VERSION" {
 test "os-release unescapes double-quoted values" {
     let text: str = "PRETTY_NAME=\"A \\\"quoted\\\" \\\\ path\"\n"
     assert parse_os_release(text) == Option.Some("A \"quoted\" \\ path")
+}
+
+test "os-release extracts ID" {
+    let text: str = "# comment\nNAME=\"Arch Linux\"\nPRETTY_NAME=\"Arch Linux\"\nID=arch\nID_LIKE=arch\n"
+    assert parse_os_release_id(text) == Option.Some("arch")
+    assert parse_os_release_id("ID=\"nixos\"\n") == Option.Some("nixos")
+    assert parse_os_release_id("NAME=Test\n") is Option.None
+    assert parse_os_release_id("ID=\n") is Option.None
+    assert parse_os_release_id("") is Option.None
+}
+
+test "logo selects distro art" {
+    let arch: Logo = logo_for("arch", "Arch Linux")
+    assert arch.lines.len() == 7
+    assert arch.lines[0] == "      /\\"
+    assert arch.lines[6] == "/_-''    ''-_\\"
+    let nix: Logo = logo_for("nixos", "NixOS 25.05")
+    assert nix.lines.len() == 17
+    assert nix.lines[0] == "        __    ____    __"
+    assert nix.lines[16] == "       \\__/  \\___\\   \\__/"
+    let mac: Logo = logo_for("macos", "macOS 15.0")
+    assert mac.lines.len() == 7
+    assert mac.lines[0] == "        .:'"
+    let fallback: Logo = logo_for("", "Unknown Linux")
+    assert fallback.lines.len() == 7
+    assert fallback.lines[0] == "    ___"
+    assert logo_for("", "Archcraft Linux").lines[0] == "      /\\"
+    assert logo_for("", "NixOS").lines[0] == "        __    ____    __"
+    assert logo_for("darwin", "Mac OS X 14").lines[0] == "        .:'"
 }
 
 test "uptime parser takes whole seconds" {
@@ -279,17 +310,17 @@ priv fn empty_info_plain() -> str {
 
 test "colored rendering puts logo beside info" {
     let out: str = render_pretty(sample(), RenderOptions { color: true, logo: true, json: false })
-    assert out.starts_with("\x1b[38;5;51m _")
-    assert out.contains("\x1b[38;5;27m|_.__/")
+    assert out.starts_with("\x1b[38;5;51m      /\\")
+    assert out.contains("\x1b[38;5;27m  /   ,,   \\")
     assert out.contains("\x1b[1;36mOS      \x1b[0m: Arch Linux")
     assert out.contains("\x1b[1;36mTerminal\x1b[0m: ghostty")
-    assert out.contains("\n                             \x1b[1;36mTerminal")
+    assert out.contains("\n                \x1b[1;36mUser    \x1b[0m: ross\n")
     assert out.ends_with("\x1b[1;36mUser    \x1b[0m: ross\n")
     let no_logo: str = render_pretty(sample(), RenderOptions { color: true, logo: false, json: false })
     assert no_logo.starts_with("\x1b[1;36mOS")
     assert !no_logo.contains("38;5;51")
     let uncolored_logo: str = render_pretty(sample(), RenderOptions { color: false, logo: true, json: false })
-    assert uncolored_logo.starts_with(" _")
+    assert uncolored_logo.starts_with("      /\\")
     assert !uncolored_logo.contains("\x1b[")
     assert uncolored_logo.contains("  OS      : Arch Linux")
 }
@@ -297,13 +328,13 @@ test "colored rendering puts logo beside info" {
 test "render respects logo and json options" {
     let opts: RenderOptions = RenderOptions { color: false, logo: true, json: false }
     let out: str = render(sample(), opts)
-    assert out.starts_with(" _")
+    assert out.starts_with("      /\\")
     assert out.contains("  OS      : Arch Linux")
     let json_opts: RenderOptions = RenderOptions { color: true, logo: true, json: true }
     let json_out: str = render(sample(), json_opts)
     assert json_out.starts_with("{\n")
     assert !json_out.contains("\x1b[")
-    assert !json_out.contains(" _")
+    assert !json_out.contains("      /\\")
 }
 
 test "json rendering includes typed fields" {
@@ -407,6 +438,7 @@ test "parsers tolerate arbitrary text" (seed: u64) {
         };
         let raw: str = b.to_str() ?? ""
         let _ = parse_os_release(raw)
+        let _ = parse_os_release_id(raw)
         let _ = parse_uptime_secs(raw)
         let _ = parse_meminfo_kib(raw)
         let _ = parse_cpu_model(raw)
@@ -432,6 +464,7 @@ test "fuzz: tape-driven parsers and formatters never trap" (seed: u64, mut t: st
         for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
         let raw: str = std.text.from_utf8_lossy(b.view_of())
         let _ = parse_os_release(raw)
+        let _ = parse_os_release_id(raw)
         let _ = parse_uptime_secs(raw)
         let _ = parse_meminfo_kib(raw)
         let _ = parse_cpu_model(raw)

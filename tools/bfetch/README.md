@@ -8,7 +8,7 @@ bfetch [--plain] [--json] [--no-logo] [--color=auto|always|never]
 ```
 
 Shows OS, host, kernel, uptime, shell, terminal, CPU, load, memory, root disk and user when
-available.
+available, beside the Arch, NixOS or macOS logo (generic Linux logo otherwise).
 
 ## Test and benchmark
 

@@ -113,6 +113,29 @@ pub fn parse_os_release(text: str) -> Option<str> {
     .None
 }
 
+pub fn parse_os_release_id(text: str) -> Option<str> {
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.len() == 0 || t.starts_with("#") {
+            continue
+        };
+        let eq: u64 = try {
+            t.find("=")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let key: str = t[0..eq].trim()
+        if key == "ID" {
+            let raw: str = t[eq + 1..t.len()].trim()
+            let value: str = unquote(raw)
+            if value.len() > 0 {
+                return .Some(value)
+            }
+        }
+    };
+    .None
+}
+
 pub fn parse_uptime_secs(text: str) -> Option<u64> {
     let tokens: Vec<str> = whitespace_tokens(text)
     if tokens.len() == 0 {

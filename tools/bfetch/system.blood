@@ -63,6 +63,7 @@ priv fn collect_linux() -> Info needs { std.sys.Host } {
         os_text.clone()
     }
     let os_name: str = parse_os_release(os_final) ?? "Linux"
+    let os_id: str = parse_os_release_id(os_final) ?? ""
     let kernel_sys: str = trimmed(read_optional("/proc/sys/kernel/osrelease"))
     let kernel: str = if kernel_sys.len() > 0 {
         kernel_sys
@@ -100,6 +101,7 @@ priv fn collect_linux() -> Info needs { std.sys.Host } {
     let host: str = host_text()
     Info {
         os: os_name,
+        os_id,
         host,
         kernel,
         uptime_secs,
@@ -174,6 +176,7 @@ priv fn collect_macos() -> Info needs { std.sys.Host } {
     let host: str = host_text()
     Info {
         os: os_name,
+        os_id: "macos",
         host,
         kernel,
         uptime_secs,
@@ -198,6 +201,7 @@ priv fn collect_other() -> Info needs { std.sys.Host } {
     let cpu: str = trimmed(run_optional("uname", ["-m"]))
     Info {
         os: "Unix",
+        os_id: "",
         host,
         kernel,
         uptime_secs: 0,

@@ -20,7 +20,7 @@ fn write_text(text: str) -> bool needs { std.sys.Stdio } {
 
 fn env_width(tty: bool) -> u64 needs { std.sys.Env, std.os.Libc } {
     if std.sys.Env.var("COLUMNS") is .Some(s) {
-        let parsed: Option<u64> = try { .Some(std.text.parse_u64(s)?) } catch { _ => Option.None }
+        let parsed: Option<u64> = try { .Some(std.text.parse_u64(s)?) } catch { std.Malformed { .. } => Option.None, std.Overflow { .. } => Option.None }
         if parsed is .Some(w) { if w > 0u64 { return w } }
     }
     if tty {

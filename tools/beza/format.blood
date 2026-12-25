@@ -117,7 +117,7 @@ pub fn push_permissions(mut out: std.bytes.Bytes, mode: u16, color: bool) {
     }
 }
 
-pub fn perms_text(mode: u16) -> str {
+priv fn perms_text(mode: u16) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
     push_permissions(mut out, mode, false)
     std.text.from_utf8_lossy(out.view_of())
@@ -134,7 +134,7 @@ pub fn octal_text(mode: u16) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn size_text(n: u64, binary: bool, raw_bytes: bool) -> str {
+priv fn size_text(n: u64, binary: bool, raw_bytes: bool) -> str {
     if raw_bytes {
         return grouped_decimal(n)
     }
@@ -212,7 +212,7 @@ pub fn parse_id_map(text: str, name_col: u64, id_col: u64) -> Map<u64, str> {
     for line in text.lines() {
         let parts: Vec<str> = line.split(":")
         if parts.len() > id_col && name_col < parts.len() {
-            let parsed: Option<u64> = try { .Some(std.text.parse_u64(parts[id_col])?) } catch { _ => Option.None }
+            let parsed: Option<u64> = try { .Some(std.text.parse_u64(parts[id_col])?) } catch { std.Malformed { .. } => Option.None, std.Overflow { .. } => Option.None }
             if parsed is .Some(id) { if !out.contains(id) { out.insert(id, parts[name_col].clone()) } }
         }
     }
@@ -220,17 +220,21 @@ pub fn parse_id_map(text: str, name_col: u64, id_col: u64) -> Map<u64, str> {
 }
 
 pub fn load_user_map() -> Map<u64, str> needs { std.sys.Fs } {
-    let text: str = std.sys.Fs.read_text("/etc/passwd") catch {
-        _ => "",
+    let text: Option<str> = try { Option.Some(std.sys.Fs.read_text("/etc/passwd")?) } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
     }
-    parse_id_map(text, 0u64, 2u64)
+    if text is .Some(t) { return parse_id_map(t, 0u64, 2u64) }
+    Map.new()
 }
 
 pub fn load_group_map() -> Map<u64, str> needs { std.sys.Fs } {
-    let text: str = std.sys.Fs.read_text("/etc/group") catch {
-        _ => "",
+    let text: Option<str> = try { Option.Some(std.sys.Fs.read_text("/etc/group")?) } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
     }
-    parse_id_map(text, 0u64, 2u64)
+    if text is .Some(t) { return parse_id_map(t, 0u64, 2u64) }
+    Map.new()
 }
 
 pub fn extension_of(name: str) -> str {

@@ -4,14 +4,27 @@ Blood front-end that translates common GNU `find` expressions to `bfd` arguments
 `bfd`. Unsupported expressions exit 2 before output so the `find` shim can fall back to GNU
 `find`.
 
-```sh
-find . -maxdepth 3 -type f -name '*.blood'
-find src -iname '*.rs' -not -path '*/.git/*'
-```
-
-## Test
+Run from the repository root:
 
 ```sh
-blood check
-blood test
+blood build findcompat.main -o findcompat
+./findcompat . -maxdepth 3 -type f -name '*.blood'
+./findcompat src -iname '*.rs' -not -path '*/.git/*'
 ```
+
+## Shims
+
+`blood-tools` registers `find` → `findcompat`; `findcompat` exits 2 for unsupported
+expressions so the shim falls back to GNU `find`.
+
+## Test and benchmark
+
+Run from the repository root:
+
+```sh
+blood check tools/findcompat
+blood test tools/findcompat
+./tools/findcompat/bench.sh
+```
+
+The benchmark compares sorted output and speed against GNU `find` on a generated tree.

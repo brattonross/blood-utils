@@ -74,7 +74,7 @@ test "zip extract and list handle files and directories" {
         let data: Vec<u8> = zip.Archive.to_bytes(ar)
         let dst: str = "$root/zipout"
         let o: ZipOpts = ZipOpts { directory: dst.clone() }
-        extract_zip(data.clone(), o)?
+        extract_zip(data, o)?
         assert std.sys.Fs.read_text("$dst/dir/a.txt")? == "hello"
         assert std.sys.Fs.read_text("$dst/b.txt")? == "world"
         std.sys.Stdio.Capture.clear_stdout()
@@ -86,6 +86,7 @@ test "zip extract and list handle files and directories" {
 
 test "fuzz: tape-driven path sanitizer never returns an escaping path" (seed: u64, mut t: std.Tape) {
     let alphabet: str = "abcXYZ012/.\u{5c}_-"
+    let checked: u64 = 0u64
     for _ in 0..8u64 {
         let n: u64 = t.pick(24u64)
         let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
@@ -103,6 +104,10 @@ test "fuzz: tape-driven path sanitizer never returns an escaping path" (seed: u6
             for part in rel.split("/") {
                 assert part != "." && part != ".."
             }
+        } else {
+            assert ok is .None
         }
+        checked += 1u64
     }
+    assert checked == 8u64
 }

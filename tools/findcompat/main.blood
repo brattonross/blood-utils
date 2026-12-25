@@ -42,9 +42,15 @@ priv fn add_types(mut opts: Vec<str>, value: str) fails { Fault } {
 pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
     let opts: Vec<str> = Vec.new()
     let paths: Vec<str> = Vec.new()
+    let leading_follow: bool = false
     let i: u64 = 0u64
     while i < words.len {
         let w: str = words[i].clone()
+        if w == "-L" {
+            leading_follow = true
+            i += 1u64
+            continue
+        }
         if w.starts_with("-") || w == "!" || w == "(" || w == ")" {
             break
         }
@@ -54,6 +60,7 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
     if paths.len() == 0u64 {
         paths.push(".")
     }
+    if leading_follow { opts.push("-L") }
     opts.push("-H")
     opts.push("-I")
     let have_type: bool = false
@@ -113,9 +120,10 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
                     fail Fault.Usage { msg: "find $next requires a value" }
                 }
                 let pat: str = words[i + 2u64].clone()
-                if next == "-name" && std.bytes.find_byte(pat, 0, pat.len, '/') < pat.len {
+                if (next == "-name" || next == "-iname") && std.bytes.find_byte(pat, 0, pat.len, '/') < pat.len {
                     fail unsupported(next)
                 }
+                if next == "-iname" { ignore_case = true }
                 opts.push("-E")
                 opts.push(pat)
                 i += 3u64
@@ -169,7 +177,10 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
-    let bfd: str = std.sys.which("bfd", std.sys.WhichMode.BinaryOnly) ?? "/home/ross/.local/bin/bfd"
+    let Option.Some(bfd) = std.sys.which("bfd", std.sys.WhichMode.BinaryOnly) else {
+        std.sys.Stdio.eprintln("findcompat: bfd not found in PATH")
+        return 127u8
+    }
     let words: Vec<str> = try {
         translate(args.view_of())?
     } catch {

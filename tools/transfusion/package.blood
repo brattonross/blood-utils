@@ -1,5 +1,6 @@
 Package {
     name: "transfusion"
+    version: "0.1.0"
     src: "."
     entry: "transfusion.main"
     ffi: Ffi {}

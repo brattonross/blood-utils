@@ -3,8 +3,10 @@
 Blood front-end that translates GNU `grep` flags and BRE patterns to `bgrep`'s ripgrep-style
 flags/regex syntax and execs `bgrep`.
 
+Run from the repository root:
+
 ```sh
-blood build -o grepcompat
+blood build grepcompat.main -o grepcompat
 grep -E 'a|b' file
 ```
 
@@ -14,9 +16,11 @@ Handles common grep flags (`-E`, `-F`, `-P`, `-G`, `-r`, `-R`, `-I`, `-s`, `-h`,
 
 ## Test and benchmark
 
+Run from the repository root:
+
 ```sh
-blood check
-blood test
-blood test --fuzz 5s
-./bench.sh
+blood check tools/grepcompat
+blood test tools/grepcompat
+blood test tools/grepcompat --fuzz 5s
+./tools/grepcompat/bench.sh
 ```

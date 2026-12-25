@@ -22,7 +22,7 @@ test "fuzz: generated database text either parses and round-trips or reports Mal
     let outcome: Result<bool, Fault> = try {
         let entries: Vec<Entry> = parse_db(text)?
         let wire: str = serialize_db(entries.view_of())
-        let again: Vec<Entry> = parse_db(wire.clone())?
+        let again: Vec<Entry> = parse_db(wire)?
         Result.Ok { value: again.len() == entries.len() && serialize_db(again.view_of()) == wire }
     } catch {
         f => Result.Err { error: f },
@@ -79,10 +79,10 @@ test "fuzz: generated CLI words parse to a command or a usage fault without trap
 test "fuzz: arbitrary paths and keywords never trap and empty queries always match" (seed: u64, mut t: std.Tape) {
     let path: str = tfuzz_text(mut t)
     let kws: Vec<str> = tfuzz_words(mut t)
-    assert match_keywords(path.clone(), Vec.new<str>())
-    let _ = match_keywords(path.clone(), kws.view_of())
+    assert match_keywords(path, Vec.new<str>())
+    let _ = match_keywords(path, kws.view_of())
     let base: str = tfuzz_text(mut t)
-    let within: bool = path_within_base(path.clone(), base.clone())
+    let within: bool = path_within_base(path, base)
     assert within == path_within_base(path, base)
 }
 

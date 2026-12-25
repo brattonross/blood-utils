@@ -8,11 +8,13 @@ evaluates. Leaving the directory restores the previous values or unsets what was
 
 ## Build and test
 
+Run from the repository root:
+
 ```sh
-blood build -o bdirenv
-blood check && blood test && blood lint
-blood test --fuzz 5s
-./bench.sh
+blood build bdirenv.main -o bdirenv
+blood check tools/bdirenv && blood test tools/bdirenv && blood lint tools/bdirenv
+blood test tools/bdirenv --fuzz 5s
+./tools/bdirenv/bench.sh
 ```
 
 Put the built binary on `PATH` (for example `~/.local/bin/bdirenv`).

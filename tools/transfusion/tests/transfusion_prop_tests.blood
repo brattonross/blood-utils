@@ -33,7 +33,7 @@ test "property: random databases serialize and parse back identically" {
             })
         }
         let text: str = serialize_db(entries.view_of())
-        let parsed: Vec<Entry> = parse_db(text.clone()) ?? Vec.new()
+        let parsed: Vec<Entry> = parse_db(text) ?? Vec.new()
         assert parsed.len() == entries.len()
         for j in 0u64..entries.len() {
             assert parsed[j].path == entries[j].path
@@ -51,7 +51,7 @@ test "property: arbitrary ascii database text never traps the parser" {
     while i < 5000u64 {
         let t: std.Tape = std.tape.fresh(seed + i)
         let text: str = t.ascii(160u64)
-        let entries: Vec<Entry> = parse_db(text.clone()) ?? Vec.new()
+        let entries: Vec<Entry> = parse_db(text) ?? Vec.new()
         let _ = serialize_db(entries.view_of())
         assert entries.len() <= text.len() + 1u64
         i = i + 1u64
@@ -162,8 +162,8 @@ test "property: keyword matching obeys append, prefix and empty-query invariants
             with_key.push(key.clone())
             let appended: str = path.clone()
             appended.push("/")
-            appended.push(key.clone())
-            match_keywords(path.clone(), Vec.new<str>())
+            appended.push(key)
+            match_keywords(path, Vec.new<str>())
                 && match_keywords(appended, with_key)
         }
         assert check

@@ -8,6 +8,8 @@ This project is heavily inspired by and based on [zoxide](https://github.com/aje
 
 ## Build and install
 
+Run from the repository root:
+
 ```sh
 blood build transfusion.main -o tf
 install -m 0755 tf ~/.local/bin/tf
@@ -65,12 +67,15 @@ Relative `--base-dir` and `--exclude` paths are resolved against the current dir
 
 ## Verification and benchmarks
 
+Run from the repository root:
+
 ```sh
-blood test
-blood test --seeds 0:64 -k 'seeded stateful model'
-blood test --fuzz 5s
+blood check tools/transfusion
+blood test tools/transfusion
+blood test tools/transfusion --seeds 0:64 -k 'seeded stateful model'
+blood test tools/transfusion --fuzz 5s
 blood bench --samples 5
-BASELINE_BIN=/path/to/reference BASELINE_DATA_ENV=REFERENCE_DATA_DIR RUNS=12 sh bench.sh
+BASELINE_BIN=/path/to/reference BASELINE_DATA_ENV=REFERENCE_DATA_DIR RUNS=12 sh tools/transfusion/bench.sh
 ```
 
 `bench.sh` builds a synthetic 20k-entry database and compares `tf` against the reference binary through `bbench` (set `BBENCH`), checking stdout hash and exit-code parity.

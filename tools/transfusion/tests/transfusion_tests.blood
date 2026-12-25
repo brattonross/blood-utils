@@ -291,11 +291,11 @@ test "run_at adds, queries, scores, base-filters, excludes and removes against a
         let home: str = "$root/home"
         let proj_a: str = "$root/a/project"
         let proj_b: str = "$root/b/other"
-        std.sys.Fs.make_dir_all(proj_a.clone())?
-        std.sys.Fs.make_dir_all(proj_b.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(proj_a)?
+        std.sys.Fs.make_dir_all(proj_b)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -347,16 +347,16 @@ test "run_at query --all keeps missing directories and a missing database is emp
         let data: str = "$root/data"
         let home: str = "$root/home"
         let gone: str = "$root/gone"
-        std.sys.Fs.make_dir_all(gone.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(gone)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Stdio.Capture.clear_stdout()
         assert run_at(words(["query"]), 100u64) == 1u8
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert run_at(words(["add", gone.clone()]), 1000u64) == 0u8
-        std.sys.Fs.remove_tree(gone.clone())?
+        std.sys.Fs.remove_tree(gone)?
         std.sys.Stdio.Capture.clear_stdout()
         assert run_at(words(["query"]), 1000u64) == 1u8
         std.sys.Stdio.Capture.clear_stdout()

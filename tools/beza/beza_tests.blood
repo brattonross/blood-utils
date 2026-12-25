@@ -113,16 +113,17 @@ test "parse_args keeps combined flags, attached values and the -- boundary" {
     assert o2.tree && o2.level is .Some(3u64) && o2.paths.len() == 2u64
     let o3: Options = parse_args(Vec.new<str>())?
     assert o3.paths.len() == 1u64 && o3.paths[0u64] == "."
-    let bad: Option<Options> = try { Option.Some(parse_args(words(["--nope"]))?) } catch { _ => Option.None }
+    let bad: Option<Options> = try { Option.Some(parse_args(words(["--nope"]))?) } catch { Fault.Help => Option.None, Fault.Version => Option.None, Fault.Usage { .. } => Option.None }
     assert bad is Option.None
-    let bad2: Option<Options> = try { Option.Some(parse_args(words(["-w", "abc"]))?) } catch { _ => Option.None }
+    let bad2: Option<Options> = try { Option.Some(parse_args(words(["-w", "abc"]))?) } catch { Fault.Help => Option.None, Fault.Version => Option.None, Fault.Usage { .. } => Option.None }
     assert bad2 is Option.None
-    let bad3: Option<Options> = try { Option.Some(parse_args(words(["--color=purple"]))?) } catch { _ => Option.None }
+    let bad3: Option<Options> = try { Option.Some(parse_args(words(["--color=purple"]))?) } catch { Fault.Help => Option.None, Fault.Version => Option.None, Fault.Usage { .. } => Option.None }
     assert bad3 is Option.None
 }
 
 test "seeded CLI parser never traps on random token streams" (seed: u64) {
     let rng: std.rand.Rng = std.rand.seeded(seed ^ 0x62657a615f636c69u64)
+    let checked: u64 = 0u64
     let pool: [str; 23] = [
         "-l", "-a", "-la", "-A", "-1", "-G", "-T", "-R", "-x", "-F", "-h",
         "--long", "--all", "--tree", "--color=always", "--color=no", "--icons=auto",
@@ -135,9 +136,15 @@ test "seeded CLI parser never traps on random token streams" (seed: u64) {
             let pick: u64 = rng.below(pool.len())
             args.push(pool[pick].clone())
         }
-        let res: Option<Options> = try { Option.Some(parse_args(args)?) } catch { _ => Option.None }
-        if res is .Some(o) { assert o.paths.len() > 0u64 }
+        let res: Option<Options> = try { Option.Some(parse_args(args)?) } catch { Fault.Help => Option.None, Fault.Version => Option.None, Fault.Usage { .. } => Option.None }
+        if res is .Some(o) {
+            assert o.paths.len() > 0u64
+        } else {
+            assert res is .None
+        }
+        checked += 1u64
     }
+    assert checked == 40u64
 }
 
 test "seeded grid layout prints every entry once and fits the width" (seed: u64) {
@@ -233,11 +240,11 @@ test "seeded filesystem listing model matches -1, -1a, -D and -f" (seed: u64) {
             let path: str = std.path.join(root, name)
             let is_dir: bool = rng.below(5u64) == 0u64
             if is_dir {
-                std.sys.Fs.make_dir_all(path.clone())?
+                std.sys.Fs.make_dir_all(path)?
                 dir_names.push(name.clone())
                 if hidden { hidden_dirs += 1u64 }
             } else {
-                std.sys.Fs.write(path.clone(), std.bytes.of_str("x"))?
+                std.sys.Fs.write(path, std.bytes.of_str("x"))?
                 file_names.push(name.clone())
                 if hidden { hidden_files += 1u64 }
             }
@@ -298,8 +305,13 @@ test "fuzz: tape-driven CLI token streams never trap" (seed: u64, mut t: std.Tap
         let k: u64 = t.pick(pool.len())
         args.push(pool[k].clone())
     }
-    let res: Option<Options> = try { Option.Some(parse_args(args)?) } catch { _ => Option.None }
-    if res is .Some(o) { assert o.paths.len() > 0u64 }
+    let res: Option<Options> = try { Option.Some(parse_args(args)?) } catch { Fault.Help => Option.None, Fault.Version => Option.None, Fault.Usage { .. } => Option.None }
+    if res is .Some(o) {
+        assert o.paths.len() > 0u64
+    } else {
+        assert res is .None
+    }
+    assert args.len() <= 10u64
 }
 
 test "fuzz: tape-driven grid renders every name within width" (seed: u64, mut t: std.Tape) {

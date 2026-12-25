@@ -75,7 +75,7 @@ priv fn tool_of(args: Vec<str>) -> (Tool, Vec<str>) needs { std.sys.Env } fails 
     if args[0u64] == "tar" { return (Tool.Tar, args.slice(1u64, args.len())) }
     if args[0u64] == "unzip" { return (Tool.Unzip, args.slice(1u64, args.len())) }
     if args[0u64] == "-h" || args[0u64] == "--help" { fail Fault.Usage { msg: HELP } }
-    if args[0u64] == "-v" || args[0u64] == "--version" { return (Tool.Tar, ["--version".clone()]) }
+    if args[0u64] == "-v" || args[0u64] == "--version" { return (Tool.Tar, ["--version"]) }
     fail Fault.Usage { msg: HELP }
 }
 
@@ -117,7 +117,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
         if !after && a == "--overwrite" { o.overwrite = true; continue }
         if !after && (a == "--no-same-owner" || a == "--no-same-permissions" || a == "--no-overwrite-dir") { continue }
         if !after && a == "--strip-components" {
-            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            let pair: (str, u64) = need_next(args.view_of(), i, a)?
             i = pair.1
             o.strip = parse_num(pair.0, "--strip-components")?
             continue
@@ -127,7 +127,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
             continue
         }
         if !after && a == "--file" {
-            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            let pair: (str, u64) = need_next(args.view_of(), i, a)?
             i = pair.1
             o.archive = pair.0
             continue
@@ -137,7 +137,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
             continue
         }
         if !after && a == "--directory" || (!after && a == "-C") {
-            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            let pair: (str, u64) = need_next(args.view_of(), i, a)?
             i = pair.1
             o.directory = pair.0
             continue
@@ -194,7 +194,7 @@ priv fn parse_unzip(args: Vec<str>) -> ZipOpts fails { Fault } {
         if !after && (a == "-h" || a == "--help") { fail Fault.Usage { msg: HELP } }
         if !after && a == "--version" { fail Fault.Usage { msg: "$VERSION\n" } }
         if !after && a == "--strip-components" {
-            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            let pair: (str, u64) = need_next(args.view_of(), i, a)?
             i = pair.1
             o.strip = parse_num(pair.0, "--strip-components")?
             continue
@@ -207,7 +207,7 @@ priv fn parse_unzip(args: Vec<str>) -> ZipOpts fails { Fault } {
         if !after && a == "--test" { o.action = .Test; continue }
         if !after && a == "--verbose" { o.verbose = true; continue }
         if !after && a == "--directory" {
-            let pair: (str, u64) = need_next(args.view_of(), i, a.clone())?
+            let pair: (str, u64) = need_next(args.view_of(), i, a)?
             i = pair.1
             o.directory = pair.0
             continue
@@ -318,10 +318,10 @@ priv fn path_ok_and_strip(raw: str, strip: u64) -> str fails { Fault } {
 }
 
 
-priv fn write_text(s: str) needs { std.sys.Stdio } {
+priv fn write_text(s: str) needs { std.sys.Stdio } fails { Fault } {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
     b.push_str(s)
-    std.sys.Stdio.write_out(b.view_of()) catch { std.sys.IoError { .. } => () }
+    std.sys.Stdio.write_out(b.view_of()) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
 }
 
 priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { Fault } {
@@ -330,7 +330,7 @@ priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { Fault } {
     if slash >= path.len { return }
     let dir: str = path[0..slash].clone()
     if exists_quiet(dir) { return }
-    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" } }
 }
 
 priv fn dest_path(root: str, rel: str) -> str {
@@ -348,7 +348,7 @@ priv fn remove_existing(path: str, overwrite: bool, verbose: bool) needs { std.s
     if !overwrite {
         fail Fault.Fail { msg: "exists: $path (use -o to overwrite)" }
     }
-    std.sys.Fs.remove(path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    std.sys.Fs.remove(path) catch { std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" } }
 }
 
 priv fn write_file(path: str, bytes: [u8], mode: u32, overwrite: bool, verbose: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
@@ -376,20 +376,20 @@ priv fn write_file(path: str, bytes: [u8], mode: u32, overwrite: bool, verbose: 
         std.sys.Fs.close_quiet(move fd)
         fail Fault.Fail { msg: "$p: $kind" }
     } }
-    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => () }
+    std.sys.Fs.close_quiet(move fd)
     if verbose { std.sys.Stdio.eprintln(path) }
 }
 
 priv fn make_dir(path: str) needs { std.sys.Fs } fails { Fault } {
     if path.len == 0u64 { return }
-    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" } }
 }
 
 priv fn make_symlink(path: str, target: str, overwrite: bool, verbose: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
     if path.len == 0u64 { return }
     remove_existing(path, overwrite, verbose)?
     ensure_parent(path)?
-    std.sys.Fs.symlink(target, path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+    std.sys.Fs.symlink(target, path) catch { std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" } }
     if verbose { std.sys.Stdio.eprintln(path) }
 }
 
@@ -462,7 +462,7 @@ pub fn list_tar(data: Vec<u8>, archive_name: str, strip: u64, members: [str]) ne
         match step {
             .Entry { header: h } => {
                 let rel: str = path_ok_and_strip(h.path, strip)?
-                if rel.len > 0u64 && member_selected(rel, members) { write_text("$rel\n") }
+                if rel.len > 0u64 && member_selected(rel, members) { write_text("$rel\n")? }
             },
             .End => break,
             .NeedMore => fail Fault.Fail { msg: "tar: truncated archive" },
@@ -476,7 +476,7 @@ pub fn list_zip(data: Vec<u8>, strip: u64, members: [str]) needs { std.sys.Stdio
     for e in ar.entries() {
         let rel: str = path_ok_and_strip(e.path, strip)?
         if rel.len > 0u64 && member_selected(rel, members) {
-            write_text("$rel\n")
+            write_text("$rel\n")?
         }
     }
 }
@@ -490,7 +490,7 @@ pub fn test_zip(data: Vec<u8>, strip: u64, members: [str]) needs { std.sys.Stdio
         if e.path.ends_with("/") || is_zip_dir(e.external_attrs) { continue }
         let _ = ar.bytes(e.path, opts) catch { err => fail Fault.Fail { msg: "zip: ${e.path}: ${show_zip_err(err)}" } }
     }
-    write_text("ok\n")
+    write_text("ok\n")?
 }
 
 fn is_zip_dir(attrs: u32) -> bool {
@@ -515,12 +515,12 @@ pub fn extract_zip(data: Vec<u8>, o: ZipOpts) needs { std.sys.Fs, std.sys.Stdio,
         }
         let bytes: Vec<u8> = ar.bytes(e.path, opts) catch { err => fail Fault.Fail { msg: "zip: ${e.path}: ${show_zip_err(err)}" } }
         if o.action is .Pipe {
-            std.sys.Stdio.write_out(bytes.view_of()) catch { std.sys.IoError { .. } => () }
+            std.sys.Stdio.write_out(bytes.view_of()) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
             continue
         }
         if o.action is .List {
             let len: u64 = e.uncompressed_size
-            write_text("$len $rel\n")
+            write_text("$len $rel\n")?
             continue
         }
         if is_zip_symlink(e.external_attrs) {
@@ -534,7 +534,7 @@ pub fn extract_zip(data: Vec<u8>, o: ZipOpts) needs { std.sys.Fs, std.sys.Stdio,
 }
 
 
-pub fn compress_tar(data: Vec<u8>, name: str, fmt: ArchiveFmt) -> Vec<u8> fails { Fault } {
+pub fn compress_tar(data: Vec<u8>, name: str, fmt: ArchiveFmt) -> Vec<u8> {
     let lower: str = std.text.ascii_lower_str(name)
     let chosen: ArchiveFmt = if fmt is .Auto {
         if lower.ends_with(".gz") || lower.ends_with(".tgz") { .Gzip }
@@ -566,7 +566,7 @@ fn add_tar_path(mut w: tar.Writer, mut out: Vec<u8>, fs_path: str, arc_path: str
         let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
         for de in entries {
             let name: str = de.name.clone()
-            add_tar_path(mut w, mut out, std.path.join(fs_path, name.clone()), arc_join(arc_path, name), verbose)?
+            add_tar_path(mut w, mut out, std.path.join(fs_path, name), arc_join(arc_path, name), verbose)?
         }
     } else if kind == 40960u16 {
         let target: str = std.sys.Fs.read_link(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
@@ -593,7 +593,7 @@ pub fn create_tar(o: TarOpts) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } f
         add_tar_path(mut w, mut out, fs_path, arc, o.verbose)?
     }
     w.finish(mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
-    let packed: Vec<u8> = compress_tar(out, o.archive, o.format)?
+    let packed: Vec<u8> = compress_tar(out, o.archive, o.format)
     std.sys.Fs.write(o.archive, packed) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
 }
 

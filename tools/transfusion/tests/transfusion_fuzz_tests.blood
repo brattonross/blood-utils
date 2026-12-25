@@ -27,9 +27,9 @@ test "seeded stateful model: random add/remove/query keeps the database and rank
         let root: str = td.path()
         let data: str = "$root/data"
         let home: str = "$root/home"
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -37,7 +37,7 @@ test "seeded stateful model: random add/remove/query keeps the database and rank
         let dirs: Vec<str> = Vec.with_capacity(6u64)
         for i in 0u64..6u64 {
             let p: str = "$root/work/project-$i/subdir-$i"
-            std.sys.Fs.make_dir_all(p.clone())?
+            std.sys.Fs.make_dir_all(p)?
             dirs.push(p)
         }
 
@@ -56,7 +56,7 @@ test "seeded stateful model: random add/remove/query keeps the database and rank
                 std.sys.Stdio.Capture.clear_stdout()
                 std.sys.Stdio.Capture.clear_stderr()
                 assert run_at(fuzz_words_of(["add", path.clone()]), now) == 0u8
-                ranks.insert(path.clone(), lookup_f64(ranks, path.clone()) + 1.0)
+                ranks.insert(path.clone(), lookup_f64(ranks, path) + 1.0)
                 stamps.insert(path, now)
             } else if roll < 8u64 {
                 std.sys.Stdio.Capture.clear_stdout()
@@ -107,7 +107,7 @@ test "seeded stateful model: random add/remove/query keeps the database and rank
                 let p: str = entries[i].path.clone()
                 assert ranks.lookup(p.clone()) is Option.Some { .. }
                 assert stamps.lookup(p.clone()) is Option.Some { .. }
-                assert entries[i].last_accessed == lookup_u64(stamps, p.clone())
+                assert entries[i].last_accessed == lookup_u64(stamps, p)
                 assert rank_field(entries[i].rank) == rank_field(lookup_f64(ranks, p))
             }
         }

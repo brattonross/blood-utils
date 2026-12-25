@@ -15,11 +15,11 @@ test "maxage scaling and eviction are applied on add exactly once per command" {
         let home: str = "$root/home"
         let a: str = "$root/a"
         let b: str = "$root/b"
-        std.sys.Fs.make_dir_all(a.clone())?
-        std.sys.Fs.make_dir_all(b.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
         std.sys.Env.Test.set("TF_MAXAGE", "1")
@@ -55,12 +55,12 @@ test "TF_EXCLUDE_DIRS globs prevent entries, remove previously stored paths, and
         let keep: str = "$root/work/keep/one"
         let skip1: str = "$root/work/skip/two"
         let skip2: str = "$root/work/other"
-        std.sys.Fs.make_dir_all(keep.clone())?
-        std.sys.Fs.make_dir_all(skip1.clone())?
-        std.sys.Fs.make_dir_all(skip2.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(keep)?
+        std.sys.Fs.make_dir_all(skip1)?
+        std.sys.Fs.make_dir_all(skip2)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
@@ -90,11 +90,11 @@ test "symlinked directories store the link path by default and the target with T
         let home: str = "$root/home"
         let target: str = "$root/target"
         let link: str = "$root/link"
-        std.sys.Fs.make_dir_all(target.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Fs.symlink(target.clone(), link.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(target)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.symlink(target, link)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -103,7 +103,7 @@ test "symlinked directories store the link path by default and the target with T
         let entries1: Vec<Entry> = parse_db(std.sys.Fs.read_text("$data/db.txt")?)?
         assert entries1.len() == 1u64 && entries1[0].path == link
 
-        std.sys.Fs.remove_tree(data.clone())?
+        std.sys.Fs.remove_tree(data)?
         std.sys.Env.Test.set("TF_RESOLVE_SYMLINKS", "1")
         assert run_at(usage_words_of(["add", link.clone()]), 1000u64) == 0u8
         let entries2: Vec<Entry> = parse_db(std.sys.Fs.read_text("$data/db.txt")?)?

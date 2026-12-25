@@ -8,3 +8,17 @@ target/
 *.exp
 *.o
 *.obj
+/barchive
+/bdirenv
+/beza
+/bfetch
+/findcompat
+/grepcompat
+/tf
+/tools/barchive/barchive
+/tools/bdirenv/bdirenv
+/tools/beza/beza
+/tools/bfetch/bfetch
+/tools/findcompat/findcompat
+/tools/grepcompat/grepcompat
+/tools/transfusion/tf

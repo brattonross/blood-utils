@@ -25,3 +25,33 @@ test "translate converts common find expressions to bfd arguments" {
     }
     assert failed
 }
+
+test "translate handles multiple types, negation, -L and defaults" {
+    let a: Vec<str> = translate(words([".", "-type", "f,d"]))?
+    assert a.contains("-t") && a[2] == "-t" && a[3] == "f" && a[4] == "-t" && a[5] == "d"
+    let b: Vec<str> = translate(words(["-not", "-name", "*.rs"]))?
+    assert b.contains("-E") && b.contains("*.rs") && b.contains("-H") && b.contains("-I")
+    let c: Vec<str> = translate(words(["src", "!", "-iname", "*.BLOOD"]))?
+    assert c.contains("-E") && c.contains("-i") && c[c.len() - 1u64] == "src"
+    let d: Vec<str> = translate(words(["-L", "src", "-print"]))?
+    assert d.contains("-L") && d[d.len() - 1u64] == "src"
+    let e: Vec<str> = translate(words(["-mindepth", "2", "-maxdepth", "4", "-print0", "-name", "a*"]))?
+    assert e.contains("--min-depth") && e.contains("-d") && e.contains("-0") && e.contains("-g")
+}
+
+test "translate rejects unsupported expressions and missing values" {
+    let bad_path: bool = try { let _ = translate(words([".", "-path", "*x*"]))?; false } catch { Fault.Usage { .. } => true }
+    assert bad_path
+    let bad_depth: bool = try { let _ = translate(words([".", "-depth"]))?; false } catch { Fault.Usage { .. } => true }
+    assert bad_depth
+    let bad_type: bool = try { let _ = translate(words([".", "-type", "q"]))?; false } catch { Fault.Usage { .. } => true }
+    assert bad_type
+    let missing_max: bool = try { let _ = translate(words([".", "-maxdepth"]))?; false } catch { Fault.Usage { .. } => true }
+    assert missing_max
+    let missing_name: bool = try { let _ = translate(words([".", "-name"]))?; false } catch { Fault.Usage { .. } => true }
+    assert missing_name
+    let slash_name: bool = try { let _ = translate(words([".", "-name", "a/b"]))?; false } catch { Fault.Usage { .. } => true }
+    assert slash_name
+    let bad_H: bool = try { let _ = translate(words(["-H", "."]))?; false } catch { Fault.Usage { .. } => true }
+    assert bad_H
+}

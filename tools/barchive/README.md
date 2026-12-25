@@ -2,10 +2,12 @@
 
 Pure-Blood `tar`/`unzip` replacement for extraction and listing.
 
-```sh
-blood build -o barchive
+Run from the repository root:
 
-barchive tar -xf archive.tar.xz -C out --strip-components 1
+```sh
+blood build barchive.main -o barchive
+
+./barchive tar -xf archive.tar.xz -C out --strip-components 1
 barchive tar -tf archive.tar.gz
 barchive unzip -d out archive.zip
 barchive unzip -l archive.zip
@@ -22,11 +24,13 @@ barchive unzip -t archive.zip
 
 ## Test and benchmark
 
+Run from the repository root:
+
 ```sh
-blood check
-blood test
-blood test --fuzz 5s
-./bench.sh
+blood check tools/barchive
+blood test tools/barchive
+blood test tools/barchive --fuzz 5s
+./tools/barchive/bench.sh
 ```
 
 `bench.sh` verifies extracted-tree parity against system `tar`/`unzip` and requires barchive to be faster.

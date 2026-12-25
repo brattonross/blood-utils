@@ -18,7 +18,7 @@ priv fn harden_syntax_check(root: str, shell: str, script: str) needs { std.sys.
     match program {
         Option.Some { value } => {
             let path: str = "$root/init.$shell"
-            harden_write_script(path.clone(), script)?
+            harden_write_script(path, script)?
             let cmd: std.sys.Command = std.sys.command(value)
             std.sys.arg(mut cmd, "-n")
             std.sys.arg(mut cmd, path)
@@ -64,10 +64,10 @@ test "non-finite scores are rejected without touching the database" {
         let data: str = "$root/data"
         let home: str = "$root/home"
         let dir: str = "$root/work/proj"
-        std.sys.Fs.make_dir_all(dir.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -89,15 +89,15 @@ test "query resolves relative base-dir and exclude against cwd" {
         let root: str = td.path()
         let data: str = "$root/data"
         let home: str = "$root/home"
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
         let cwd: str = current_cwd()?
         if cwd == "/" { return }
-        let slash: Option<u64> = find_last(cwd.clone(), "/")
+        let slash: Option<u64> = find_last(cwd, "/")
         let base_name: str = match slash {
             Option.Some { value } => cwd[value + 1u64..cwd.len()].clone(),
             Option.None => return,
@@ -123,11 +123,11 @@ test "TF_MAXAGE=0 disables aging and keeps existing ranks" {
         let home: str = "$root/home"
         let a: str = "$root/a"
         let b: str = "$root/b"
-        std.sys.Fs.make_dir_all(a.clone())?
-        std.sys.Fs.make_dir_all(b.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.set("TF_MAXAGE", "0")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -152,17 +152,17 @@ test "prune removes missing directories and dry-run leaves the database intact" 
         let home: str = "$root/home"
         let keep: str = "$root/keep"
         let gone: str = "$root/gone"
-        std.sys.Fs.make_dir_all(keep.clone())?
-        std.sys.Fs.make_dir_all(gone.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(keep)?
+        std.sys.Fs.make_dir_all(gone)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
         assert run_at(harden_words(["add", keep.clone()]), 1000u64) == 0u8
         assert run_at(harden_words(["add", gone.clone()]), 1000u64) == 0u8
-        std.sys.Fs.remove_tree(gone.clone())?
+        std.sys.Fs.remove_tree(gone)?
         std.sys.Stdio.Capture.clear_stdout()
         assert run_at(harden_words(["prune", "--dry-run"]), 2000u64) == 0u8
         assert std.sys.Stdio.Capture.stdout_text()? == "$gone\n"
@@ -186,10 +186,10 @@ test "doctor detects and repairs malformed databases with a backup" {
         let root: str = td.path()
         let data: str = "$root/data"
         let home: str = "$root/home"
-        std.sys.Fs.make_dir_all(data.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(data)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -223,11 +223,11 @@ test "equal-score matches break ties by the later database entry" {
         let home: str = "$root/home"
         let short: str = "$root/s/proj"
         let long: str = "$root/longer/deeper/proj"
-        std.sys.Fs.make_dir_all(short.clone())?
-        std.sys.Fs.make_dir_all(long.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(short)?
+        std.sys.Fs.make_dir_all(long)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -248,11 +248,11 @@ test "query --visit records the selected directory once" {
         let home: str = "$root/home"
         let alpha: str = "$root/alpha-proj"
         let beta: str = "$root/beta-other"
-        std.sys.Fs.make_dir_all(alpha.clone())?
-        std.sys.Fs.make_dir_all(beta.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Env.Test.set("TF_DATA_DIR", data.clone())
-        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Fs.make_dir_all(alpha)?
+        std.sys.Fs.make_dir_all(beta)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("TF_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
         std.sys.Env.Test.unset("TF_MAXAGE")
         std.sys.Env.Test.unset("TF_EXCLUDE_DIRS")
         std.sys.Env.Test.unset("TF_RESOLVE_SYMLINKS")
@@ -295,11 +295,11 @@ test "fish jump uses visit and skips the hook add" {
         let start: str = "$root/start"
         let target: str = "$root/target"
         let other: str = "$root/other"
-        std.sys.Fs.make_dir_all(bin.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
-        std.sys.Fs.make_dir_all(start.clone())?
-        std.sys.Fs.make_dir_all(target.clone())?
-        std.sys.Fs.make_dir_all(other.clone())?
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(start)?
+        std.sys.Fs.make_dir_all(target)?
+        std.sys.Fs.make_dir_all(other)?
         let fake_tf: str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$LOG"
 if [ "$1" = "query" ]; then
@@ -307,7 +307,7 @@ if [ "$1" = "query" ]; then
 fi
 "#
         harden_write_script("$bin/tf", fake_tf)?
-        std.sys.Fs.write(init_path.clone(), std.bytes.of_str(render_fish("pwd")))?
+        std.sys.Fs.write(init_path, std.bytes.of_str(render_fish("pwd")))?
         let script: str = r#"source "$INIT"
 cd "$START"
 tf anything
@@ -367,13 +367,13 @@ test "shell init scripts parse and the bash hook preserves status and dedupes pr
         let log: str = "$root/tf.log"
         let home: str = "$root/home"
         let init_path: str = "$root/bash-init.sh"
-        std.sys.Fs.make_dir_all(bin.clone())?
-        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.make_dir_all(home)?
         let fake_tf: str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$LOG"
 "#
         harden_write_script("$bin/tf", fake_tf)?
-        std.sys.Fs.write(init_path.clone(), std.bytes.of_str(render_bash("pwd")))?
+        std.sys.Fs.write(init_path, std.bytes.of_str(render_bash("pwd")))?
         let cmd: std.sys.Command = std.sys.command(env_path)
         std.sys.arg(mut cmd, "PATH=$bin:/usr/bin:/bin")
         std.sys.arg(mut cmd, "HOME=$home")

@@ -34,8 +34,19 @@ test "fuzz: tape-driven flag streams translate without trapping" (seed: u64, mut
     }
     let out: Vec<str> = translate(args.view_of())
     assert out.len() <= args.len() + 4u64
+    let again: Vec<str> = translate(args.view_of())
+    assert out.len() == again.len()
+    for i in 0..out.len() {
+        assert out[i] == again[i]
+    }
     for a in out {
-        assert a.len() > 0u64 || args.len() > 0u64
+        assert a.len() > 0u64 || args.contains("-e") || args.contains("--regexp")
+        if a == "-e" {
+            assert args.contains("-e") || args.contains("--regexp")
+        }
+        if a == "-f" {
+            assert args.contains("-f") || args.contains("--file")
+        }
     }
 }
 

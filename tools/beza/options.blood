@@ -417,7 +417,7 @@ priv fn apply_long(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { F
         o.color = parse_color_when(a[8u64..a.len()].clone())?
         i
     } else if a == "--level" || a == "--width" || a == "--sort" || a == "--time" || a == "--time-style" || a == "--ignore-glob" {
-        let pair: (str, u64) = next_value(args, i, a.clone())?
+        let pair: (str, u64) = next_value(args, i, a)?
         let val: str = pair.0
         let ni: u64 = pair.1
         if a == "--level" { o.level = .Some(parse_num(val, "--level")?) }
@@ -476,6 +476,6 @@ pub fn parse_args(args: Vec<str>) -> Options fails { Fault } {
         o.paths.push(a)
         i += 1u64
     }
-    if o.paths.len() == 0u64 { o.paths.push(".".clone()) }
+    if o.paths.len() == 0u64 { o.paths.push(".") }
     o
 }

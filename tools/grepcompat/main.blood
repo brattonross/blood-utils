@@ -444,7 +444,10 @@ pub fn translate(words: [str]) -> Vec<str> {
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
-    let bgrep: str = std.sys.which("bgrep", std.sys.WhichMode.BinaryOnly) ?? "/home/ross/.local/bin/bgrep"
+    let Option.Some(bgrep) = std.sys.which("bgrep", std.sys.WhichMode.BinaryOnly) else {
+        std.sys.Stdio.eprintln("grepcompat: bgrep not found in PATH")
+        return 127u8
+    }
     let words: Vec<str> = translate(args.view_of())
     let argv: Vec<str> = Vec.with_capacity(words.len() + 1u64)
     argv.push("bgrep")

@@ -66,8 +66,8 @@ pub fn bench_match_keywords(mut b: std.perf.Bencher) -> u64 {
     let i: u64 = 0u64
     while b.step() {
         let p: str = paths[i % paths.len()].clone()
-        let hit: bool = match_keywords(p.clone(), kws.view_of())
-            || match_keywords(p.clone(), kws2.view_of())
+        let hit: bool = match_keywords(p, kws.view_of())
+            || match_keywords(p, kws2.view_of())
             || match_keywords(p, kws3.view_of())
         if hit { acc = acc.wrapping_add(1u64) }
         i = i.wrapping_add(1u64)

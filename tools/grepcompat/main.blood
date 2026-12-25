@@ -1,5 +1,21 @@
 namespace grepcompat
 
+pub const VERSION: str = "grepcompat 0.1.0"
+
+const HELP: str = "grepcompat 0.1.0 — GNU grep flag and BRE front-end for bgrep
+
+Usage: grepcompat [OPTION...] PATTERN [FILE...]
+
+Handles common GNU grep flags (-E, -F, -P, -G, -r, -R, -I, -s, -h, -L, -z, -Z,
+--include, --exclude, --exclude-dir, --color, ...) and BRE syntax, then execs bgrep.
+"
+
+priv fn write_text(s: str) -> bool needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    try { let _ = std.sys.Stdio.write_out(b.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Translate GNU grep flags and BRE patterns to the ripgrep-style flags bgrep understands, then exec bgrep.
 @derive(Copy, Eq)
 priv enum RegexMode { Basic, Extended, Fixed, Pcre }
@@ -444,6 +460,11 @@ pub fn translate(words: [str]) -> Vec<str> {
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+    if args.len() > 0u64 {
+        let first: str = args[0u64].clone()
+        if first == "--help" { return if write_text(HELP) { 0u8 } else { 1u8 } }
+        if first == "-V" || first == "--version" { return if write_text("$VERSION\n") { 0u8 } else { 1u8 } }
+    }
     let Option.Some(bgrep) = std.sys.which("bgrep", std.sys.WhichMode.BinaryOnly) else {
         std.sys.Stdio.eprintln("grepcompat: bgrep not found in PATH")
         return 127u8

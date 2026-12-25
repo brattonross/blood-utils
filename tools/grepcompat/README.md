@@ -22,5 +22,9 @@ Run from the repository root:
 blood check tools/grepcompat
 blood test tools/grepcompat
 blood test tools/grepcompat --fuzz 5s
+./tools/grepcompat/differential.sh
 ./tools/grepcompat/bench.sh
 ```
+
+The differential script compares supported flags and BRE/ERE patterns against GNU `grep`
+(skipped when `bgrep` is unavailable).

@@ -14,3 +14,13 @@ for tool in $TOOLS; do
     run_blood lint "tools/$tool"
     run_blood test "tools/$tool"
 done
+for script in tools/findcompat/differential.sh tools/grepcompat/differential.sh; do
+    echo "== $script"
+    status=0
+    "$script" || status=$?
+    if [ "$status" -eq 77 ]; then
+        echo "skipped (helper not found)"
+    elif [ "$status" -ne 0 ]; then
+        exit "$status"
+    fi
+done

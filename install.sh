@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+BINDIR=${BINDIR:-$HOME/.local/bin}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/blood-utils-install.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT INT TERM
+OUTDIR="$tmp" ./build.sh
+mkdir -p "$BINDIR"
+for name in barchive bdirenv beza bfetch findcompat grepcompat tf; do
+    install -m 0755 "$tmp/$name" "$BINDIR/$name"
+done

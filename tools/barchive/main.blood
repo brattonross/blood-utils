@@ -5,15 +5,18 @@ pub const VERSION: str = "barchive 0.1.0"
 pub enum Fault {
     Usage { msg: str },
     Fail { msg: str },
+    Help { msg: str },
 }
 
-pub const HELP: str = "barchive 0.1.0 — extract and list tar/zip archives
+pub const HELP: str = "barchive 0.1.0 — create, extract and list tar/zip archives
 
 Usage:
+  barchive tar -cf ARCHIVE [-C DIR] [-v] [--gzip|--xz|--zstd|--lz4] PATH...
   barchive tar -xf ARCHIVE [-C DIR] [--strip-components N] [-v] [MEMBER...]
   barchive tar -tf ARCHIVE [MEMBER...]
   barchive unzip [-d DIR] [-o|-n] [-l|-t|-p] [--strip-components N] ARCHIVE [MEMBER...]
 
+Tar creation compresses when ARCHIVE ends in .gz/.tgz, .xz/.txz, .zst/.tzst or .lz4/.tlz4.
 When invoked through a tar/unzip shim, the mode comes from BLOOD_SHIM_TOOL.
 "
 
@@ -26,7 +29,7 @@ priv enum Tool { Tar, Unzip }
 priv enum ExtractMode { Extract, List, Create }
 
 @derive(Copy, std.Eq)
-priv enum ArchiveFmt { Auto, Gzip, Xz }
+priv enum ArchiveFmt { Auto, Gzip, Xz, Zstd, Lz4 }
 
 struct TarOpts {
     mode: Option<ExtractMode> = .None,
@@ -60,6 +63,11 @@ pub fn main() -> u8 {
             run(args)?
             0u8
         } catch {
+            Fault.Help { msg } => {
+                let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(msg.len())
+                b.push_str(msg)
+                try { std.sys.Stdio.write_out(b.view_of())?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+            },
             Fault.Usage { msg } => { std.sys.Stdio.eprintln(msg); 2u8 },
             Fault.Fail { msg } => { std.sys.Stdio.eprintln("barchive: $msg"); 1u8 },
         }
@@ -74,7 +82,7 @@ priv fn tool_of(args: Vec<str>) -> (Tool, Vec<str>) needs { std.sys.Env } fails 
     if args.len() == 0u64 { fail Fault.Usage { msg: HELP } }
     if args[0u64] == "tar" { return (Tool.Tar, args.slice(1u64, args.len())) }
     if args[0u64] == "unzip" { return (Tool.Unzip, args.slice(1u64, args.len())) }
-    if args[0u64] == "-h" || args[0u64] == "--help" { fail Fault.Usage { msg: HELP } }
+    if args[0u64] == "-h" || args[0u64] == "--help" { fail Fault.Help { msg: HELP } }
     if args[0u64] == "-v" || args[0u64] == "--version" { return (Tool.Tar, ["--version"]) }
     fail Fault.Usage { msg: HELP }
 }
@@ -106,12 +114,15 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
         let a: str = args[i].clone()
         i += 1u64
         if !after && a == "--" { after = true; continue }
-        if !after && (a == "-h" || a == "--help") { fail Fault.Usage { msg: HELP } }
-        if !after && a == "--version" { fail Fault.Usage { msg: "$VERSION\n" } }
+        if !after && (a == "-h" || a == "--help") { fail Fault.Help { msg: HELP } }
+        if !after && a == "--version" { fail Fault.Help { msg: "$VERSION\n" } }
         if !after && a == "--extract" { o.mode = .Some(.Extract); continue }
         if !after && a == "--create" { o.mode = .Some(.Create); continue }
         if !after && a == "--gzip" { o.format = .Gzip; continue }
         if !after && a == "--xz" { o.format = .Xz; continue }
+        if !after && a == "--zstd" { o.format = .Zstd; continue }
+        if !after && a == "--lz4" { o.format = .Lz4; continue }
+        if !after && a == "--bzip2" { fail Fault.Usage { msg: "barchive: bzip2 is not supported yet" } }
         if !after && a == "--list" { o.mode = .Some(.List); continue }
         if !after && a == "--verbose" { o.verbose = true; continue }
         if !after && a == "--overwrite" { o.overwrite = true; continue }
@@ -152,7 +163,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
                 else if c == 'v' { o.verbose = true }
                 else if c == 'z' { o.format = .Gzip }
                 else if c == 'J' { o.format = .Xz }
-                else if c == 'j' { o.format = .Auto }
+                else if c == 'j' { fail Fault.Usage { msg: "barchive: bzip2 is not supported yet" } }
                 else if c == 'f' || c == 'C' {
                     if j + 1u64 < a.len() {
                         let val: str = a[j + 1u64..a.len()].clone()
@@ -179,7 +190,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
         }
     }
     if o.archive.len() == 0u64 { fail Fault.Usage { msg: "barchive: tar archive path required (-f ARCHIVE)" } }
-    if o.mode is .None { fail Fault.Usage { msg: "barchive: tar requires -x or -t" } }
+    if o.mode is .None { fail Fault.Usage { msg: "barchive: tar requires -x, -t or -c" } }
     o
 }
 
@@ -191,8 +202,8 @@ priv fn parse_unzip(args: Vec<str>) -> ZipOpts fails { Fault } {
         let a: str = args[i].clone()
         i += 1u64
         if !after && a == "--" { after = true; continue }
-        if !after && (a == "-h" || a == "--help") { fail Fault.Usage { msg: HELP } }
-        if !after && a == "--version" { fail Fault.Usage { msg: "$VERSION\n" } }
+        if !after && (a == "-h" || a == "--help") { fail Fault.Help { msg: HELP } }
+        if !after && a == "--version" { fail Fault.Help { msg: "$VERSION\n" } }
         if !after && a == "--strip-components" {
             let pair: (str, u64) = need_next(args.view_of(), i, a)?
             i = pair.1
@@ -534,15 +545,23 @@ pub fn extract_zip(data: Vec<u8>, o: ZipOpts) needs { std.sys.Fs, std.sys.Stdio,
 }
 
 
-pub fn compress_tar(data: Vec<u8>, name: str, fmt: ArchiveFmt) -> Vec<u8> {
+pub fn compress_tar(data: Vec<u8>, name: str, fmt: ArchiveFmt) -> Vec<u8> fails { Fault } {
     let lower: str = std.text.ascii_lower_str(name)
     let chosen: ArchiveFmt = if fmt is .Auto {
         if lower.ends_with(".gz") || lower.ends_with(".tgz") { .Gzip }
         else if lower.ends_with(".xz") || lower.ends_with(".txz") { .Xz }
-        else { .Auto }
+        else if lower.ends_with(".zst") || lower.ends_with(".tzst") { .Zstd }
+        else if lower.ends_with(".lz4") || lower.ends_with(".tlz4") { .Lz4 }
+        else if lower.ends_with(".bz2") || lower.ends_with(".tbz2") || lower.ends_with(".tbz") {
+            fail Fault.Usage { msg: "barchive: bzip2 compression is not supported yet: $name" }
+        } else if lower.ends_with(".br") {
+            fail Fault.Usage { msg: "barchive: brotli compression is not supported yet: $name" }
+        } else { .Auto }
     } else { fmt }
     if chosen is .Gzip { return std.compress.gzip.compress(data.view_of()) }
     if chosen is .Xz { return xz.compress(data.view_of()) }
+    if chosen is .Zstd { return std.compress.zstd.compress(data.view_of()) }
+    if chosen is .Lz4 { return lz4.compress_frame(data.view_of()) }
     data.clone()
 }
 
@@ -593,7 +612,7 @@ pub fn create_tar(o: TarOpts) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } f
         add_tar_path(mut w, mut out, fs_path, arc, o.verbose)?
     }
     w.finish(mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
-    let packed: Vec<u8> = compress_tar(out, o.archive, o.format)
+    let packed: Vec<u8> = compress_tar(out, o.archive, o.format)?
     std.sys.Fs.write(o.archive, packed) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
 }
 

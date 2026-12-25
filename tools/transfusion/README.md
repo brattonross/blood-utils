@@ -82,7 +82,7 @@ BASELINE_BIN=/path/to/reference BASELINE_DATA_ENV=REFERENCE_DATA_DIR RUNS=12 sh 
 
 ### Benchmark results
 
-Measured 2026-12-25 on an AMD Ryzen 7 3700X (Linux 7.3.10, Blood 0.0.22): 10 paired ABBA runs after 2 warmups, 20k-entry database unless noted. Every run passed stdout-hash and exit-code parity.
+Measured 2026-12-25 on an AMD Ryzen 7 3700X (Linux 7.3.10; recorded with Blood 0.0.22 before the 0.0.23 pin): 10 paired ABBA runs after 2 warmups, 20k-entry database unless noted. Every run passed stdout-hash and exit-code parity.
 
 | Workload | Baseline | `tf` | Speedup |
 |---|---:|---:|---:|

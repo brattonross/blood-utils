@@ -24,7 +24,9 @@ Run from the repository root:
 ```sh
 blood check tools/findcompat
 blood test tools/findcompat
+./tools/findcompat/differential.sh
 ./tools/findcompat/bench.sh
 ```
 
-The benchmark compares sorted output and speed against GNU `find` on a generated tree.
+The differential script compares supported expressions against GNU `find` (skipped when
+`bfd` is unavailable). The benchmark compares sorted output and speed on a generated tree.

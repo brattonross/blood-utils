@@ -20,15 +20,20 @@ below run from the repository root; the workspace shares one `.blood` store.
 ```sh
 blood load .
 ./check.sh
+./build.sh
+./install.sh
 blood check tools/<tool>
 blood lint tools/<tool>
 blood test tools/<tool>
 blood build <tool>.main -o <tool>
 ```
 
-`./check.sh` runs `blood check`, `blood lint`, and `blood test` for every workspace member;
-set `USE_THORN=1` to run the same checks through Thorn with the pinned compiler.
-`transfusion` builds `tf`: `blood build transfusion.main -o tf`.
+`./check.sh` runs `blood check`, `blood lint`, and `blood test` for every workspace member,
+then runs the `findcompat`/`grepcompat` differential scripts against GNU `find`/`grep`
+(skipped when `bfd`/`bgrep` is not installed). `./build.sh` builds all seven binaries into
+`./bin` (`OUTDIR` overrides); `./install.sh` builds and installs them into `~/.local/bin`
+(`BINDIR` overrides). Set `USE_THORN=1` on any of these scripts to use Thorn with the
+pinned compiler. `transfusion` builds `tf`: `blood build transfusion.main -o tf`.
 
 ## Thorn (optional)
 
@@ -44,9 +49,10 @@ USE_THORN=1 ./check.sh
 
 [`blood-bin.js`](blood-bin.js) unpacks the Blood 0.0.23 release compiler unchanged and
 wraps it so native builds find Clang in the usual system locations when `BLOOD_CC` is
-unset; `blood test --engine vm` works without Clang. The registry `blood-bin` recipe is
-not used here because Thorn's RPATH relocation changes the executable hash Blood uses to
-validate its bundled `std-store`.
+unset; set `BLOOD_CC=/path/to/clang` for Nix, mise or other non-standard installs, or use
+`blood test --engine vm` to test without Clang. The registry `blood-bin` recipe is not used
+here because Thorn's RPATH relocation changes the executable hash Blood uses to validate
+its bundled `std-store`.
 
 `findcompat` and `grepcompat` exec `bfd` and `bgrep` from `PATH` (exiting 127 when the
 helper is missing) and exit 2 for unsupported expressions, so `blood-tools` shims can fall

@@ -1,9 +1,40 @@
 namespace findcompat
 
+pub const VERSION: str = "findcompat 0.1.0"
+
+const HELP: str = "findcompat 0.1.0 — GNU find expression front-end for bfd
+
+Usage: findcompat [PATH...] [EXPRESSION]
+
+Supported:
+  -maxdepth N, -mindepth N
+  -type T[,T...]  (-name/-iname PATTERN)
+  -not/! -name PATTERN, -not/! -iname PATTERN, -not/! -path PATTERN
+  -L, -print, -print0
+Unsupported expressions exit 2 so the find shim can fall back to GNU find.
+"
+
 pub enum Fault { Usage { msg: str } }
+
+priv fn write_text(s: str) -> bool needs { std.sys.Stdio } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    try { let _ = std.sys.Stdio.write_out(b.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
 
 priv fn unsupported(flag: str) -> Fault {
     Fault.Usage { msg: "unsupported find option '$flag'" }
+}
+
+priv fn path_glob_for_bfd(pat: str) -> str {
+    if pat.starts_with("*/") {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 1u64)
+        b.push_byte('*')
+        b.push_str(pat)
+        std.bytes.Bytes.into_str_lossy(move b)
+    } else {
+        pat.clone()
+    }
 }
 
 priv fn type_char(c: u8) -> Option<u8> {
@@ -115,7 +146,7 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
                 fail Fault.Usage { msg: "find $w requires an expression" }
             }
             let next: str = words[i + 1u64].clone()
-            if next == "-path" || next == "-name" || next == "-iname" {
+            if next == "-path" || next == "-wholename" || next == "-name" || next == "-iname" {
                 if i + 2u64 >= words.len {
                     fail Fault.Usage { msg: "find $next requires a value" }
                 }
@@ -125,7 +156,11 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
                 }
                 if next == "-iname" { ignore_case = true }
                 opts.push("-E")
-                opts.push(pat)
+                if next == "-path" || next == "-wholename" {
+                    opts.push(path_glob_for_bfd(pat))
+                } else {
+                    opts.push(pat)
+                }
                 i += 3u64
                 continue
             }
@@ -177,6 +212,11 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
 }
 
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+    if args.len() > 0u64 {
+        let first: str = args[0u64].clone()
+        if first == "-h" || first == "--help" { return if write_text(HELP) { 0u8 } else { 1u8 } }
+        if first == "-V" || first == "--version" { return if write_text("$VERSION\n") { 0u8 } else { 1u8 } }
+    }
     let Option.Some(bfd) = std.sys.which("bfd", std.sys.WhichMode.BinaryOnly) else {
         std.sys.Stdio.eprintln("findcompat: bfd not found in PATH")
         return 127u8

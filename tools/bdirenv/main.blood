@@ -1,5 +1,7 @@
 namespace bdirenv
 
+const VERSION: str = "bdirenv 0.1.0"
+
 const USAGE: str = "bdirenv - minimal per-directory environment switcher for fish, bash and zsh\n\nusage:\n  bdirenv allow [PATH]       allow the nearest .envrc (or PATH)\n  bdirenv disallow [PATH]    revoke permission for .envrc\n  bdirenv status [PATH]      show allow state for .envrc\n  bdirenv prune              drop allow records for missing .envrc files\n  bdirenv hook fish|bash|zsh print the hook for that shell's config\n  bdirenv init fish|bash|zsh alias for hook\n  bdirenv hook exec [--shell fish|bash|zsh] [--session ID]\n                             emit shell commands for the current directory\n"
 
 fn write_raw(text: str) -> bool needs { std.sys.Stdio } {
@@ -185,6 +187,10 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.St
     let cmd: str = args[0]
     if cmd == "-h" || cmd == "--help" || cmd == "help" {
         let _ = write_raw(USAGE)
+        return 0u8
+    }
+    if cmd == "-V" || cmd == "--version" {
+        let _ = write_raw("$VERSION\n")
         return 0u8
     }
     if cmd == "hook" || cmd == "init" {

@@ -24,6 +24,12 @@ test "parse_tar handles clusters, -C and strip-components" {
     assert o.members.len() == 1u64 && o.members[0] == "pkg/foo"
     let o2: TarOpts = parse_tar(words(["-tf", "a.tar"]))?
     assert o2.mode is .Some(.List) && o2.members.len() == 0u64
+    assert parse_tar(words(["--zstd", "-cf", "a.tar.zst", "x"]))?.format is .Zstd
+    assert parse_tar(words(["--lz4", "-cf", "a.tar.lz4", "x"]))?.format is .Lz4
+    let j: Option<Fault> = try { let _ = parse_tar(words(["-cjf", "a.tar.bz2", "x"]))?; Option.None } catch { f => Option.Some(f) }
+    assert j is .Some(Fault.Usage { .. })
+    let v: Option<str> = try { let _ = parse_tar(words(["--version"]))?; Option.None } catch { Fault.Help { msg } => Option.Some(msg), Fault.Usage { .. } => Option.None, Fault.Fail { .. } => Option.None }
+    assert v is .Some(msg) && msg == "$VERSION\n"
 }
 
 test "parse_unzip handles -d, -o/-n and actions" {
@@ -84,6 +90,92 @@ test "zip extract and list handle files and directories" {
     }
 }
 
+test "tar create formats round-trip and reject unsupported extensions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let raw: Vec<u8> = std.bytes.of_str("hello tar payload\n")
+        let plain: Vec<u8> = compress_tar(raw, "a.tar", .Auto)?
+        assert std.bytes.eq(plain.view_of(), raw.view_of())
+        let gz: Vec<u8> = compress_tar(raw, "a.tar.gz", .Auto)?
+        assert gz.len() != raw.len()
+        assert std.bytes.eq(decompress_tar(gz, "a.tar.gz")?.view_of(), raw.view_of())
+        let xz_data: Vec<u8> = compress_tar(raw, "a.tar.xz", .Auto)?
+        assert xz_data.len() != raw.len()
+        assert std.bytes.eq(decompress_tar(xz_data, "a.tar.xz")?.view_of(), raw.view_of())
+        let zst: Vec<u8> = compress_tar(raw, "a.tar.zst", .Auto)?
+        assert zst.len() != raw.len()
+        assert std.bytes.eq(decompress_tar(zst, "a.tar.zst")?.view_of(), raw.view_of())
+        let lz: Vec<u8> = compress_tar(raw, "a.tar.lz4", .Auto)?
+        assert lz.len() != raw.len()
+        assert std.bytes.eq(decompress_tar(lz, "a.tar.lz4")?.view_of(), raw.view_of())
+        let explicit_zst: Vec<u8> = compress_tar(raw, "a.bin", .Zstd)?
+        assert std.bytes.eq(decompress_tar(explicit_zst, "a.bin")?.view_of(), raw.view_of())
+        let bad_bz: Option<Fault> = try { let _ = compress_tar(raw, "a.tar.bz2", .Auto)?; Option.None } catch { f => Option.Some(f) }
+        assert bad_bz is .Some(Fault.Usage { .. })
+        let bad_br: Option<Fault> = try { let _ = compress_tar(raw, "a.tar.br", .Auto)?; Option.None } catch { f => Option.Some(f) }
+        assert bad_br is .Some(Fault.Usage { .. })
+    }
+}
+
+test "create_tar writes a compressed archive that extract_tar restores" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-create")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let src: str = "$root/src"
+        std.sys.Fs.make_dir_all("$src/sub")?
+        std.sys.write_text("$src/a.txt", "hello")?
+        std.sys.write_text("$src/sub/b.txt", "world")?
+        let names: [str; 2] = ["a.txt", "sub"]
+        let members: Vec<str> = Vec.with_capacity(2u64)
+        for n in names { members.push(n.clone()) }
+        for spec in ["out.tar.gz", "out.tar.xz", "out.tar.zst", "out.tar.lz4"] {
+            let archive: str = "$root/$spec"
+            let co: TarOpts = TarOpts { mode: .Some(.Create), archive: archive.clone(), directory: src.clone(), members: members.clone() }
+            create_tar(co)?
+            let dst: str = "$root/extract-$spec"
+            let xo: TarOpts = TarOpts { archive: archive.clone(), directory: dst.clone() }
+            extract_tar(std.sys.Fs.read(archive)?, archive, xo)?
+            assert std.sys.Fs.read_text("$dst/a.txt")? == "hello"
+            assert std.sys.Fs.read_text("$dst/sub/b.txt")? == "world"
+        }
+    }
+}
+
+test "zip extract handles pipe, test, overwrite, no-clobber and traversal" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-zip2")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let ar: zip.Archive = zip.Archive.new()
+        ar.put("dir/a.txt", b"hello", zip.Method.Stored)?
+        let data: Vec<u8> = zip.Archive.to_bytes(ar)
+
+        std.sys.Stdio.Capture.clear_stdout()
+        extract_zip(data, ZipOpts { action: .Pipe })?
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == "hello"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        test_zip(data, 0u64, Vec.new<str>().view_of())?
+        assert (std.sys.Stdio.Capture.stdout_text() ?? "") == "ok\n"
+
+        let dst: str = "$root/no-clobber"
+        std.sys.Fs.make_dir_all("$dst/dir")?
+        std.sys.write_text("$dst/dir/a.txt", "keep")?
+        let keep: Option<Fault> = try { extract_zip(data, ZipOpts { directory: dst.clone(), overwrite: false })?; Option.None } catch { f => Option.Some(f) }
+        assert keep is .Some(Fault.Fail { .. })
+        assert std.sys.Fs.read_text("$dst/dir/a.txt")? == "keep"
+        extract_zip(data, ZipOpts { directory: dst.clone(), overwrite: true })?
+        assert std.sys.Fs.read_text("$dst/dir/a.txt")? == "hello"
+
+        let evil: zip.Archive = zip.Archive.new()
+        evil.put("../escape.txt", b"bad", zip.Method.Stored)?
+        let evil_data: Vec<u8> = zip.Archive.to_bytes(evil)
+        let bad: Option<Fault> = try { extract_zip(evil_data, ZipOpts { directory: "$root/evil" })?; Option.None } catch { f => Option.Some(f) }
+        assert bad is .Some(Fault.Fail { .. })
+        assert !std.sys.Fs.exists("$root/escape.txt")?
+    }
+}
+
 test "fuzz: tape-driven path sanitizer never returns an escaping path" (seed: u64, mut t: std.Tape) {
     let alphabet: str = "abcXYZ012/.\u{5c}_-"
     let checked: u64 = 0u64
@@ -97,7 +189,7 @@ test "fuzz: tape-driven path sanitizer never returns an escaping path" (seed: u6
         }
         let raw: str = std.text.from_utf8_lossy(b.view_of())
         let strip: u64 = t.pick(4u64)
-        let ok: Option<str> = try { Option.Some(path_ok_and_strip(raw, strip)?) } catch { Fault.Fail { .. } => Option.None, Fault.Usage { .. } => Option.None }
+        let ok: Option<str> = try { Option.Some(path_ok_and_strip(raw, strip)?) } catch { Fault.Fail { .. } => Option.None, Fault.Usage { .. } => Option.None, Fault.Help { .. } => Option.None }
         if ok is .Some(rel) {
             assert !rel.starts_with("/")
             assert !rel.contains("\\")

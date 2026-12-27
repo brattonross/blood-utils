@@ -1,0 +1,539 @@
+namespace btldr
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "btldr ${VERSION_TRIPLE}"
+
+pub const HELP: str = "btldr ${VERSION_TRIPLE} — fast tldr pages client
+
+usage: btldr [options] <command>...
+
+options:
+  -f, --render FILE        render a specific markdown page
+  -l, --list               list all page names
+  -p, --platform NAME      search platform first (repeatable)
+      --pages-dir DIR      pages root (default: tealdeer cache pages.en)
+  -r, --raw                print raw markdown
+      --short-options      show short option aliases
+      --long-options       show long option aliases (default)
+      --color WHEN         accept always/auto/never (output stays plain)
+  -q, --quiet              suppress informational messages
+      --version            show the version
+  -h, --help               show this help
+"
+
+pub struct Options {
+    pub pages_dir: str = "",
+    pub raw: bool = false,
+    pub render_file: Option<str> = .None,
+    pub list: bool = false,
+    pub update: bool = false,
+    pub platforms: Vec<str> = [],
+    pub short_options: bool = false,
+    pub long_options: bool = false,
+    pub quiet: bool = false,
+    pub command: Vec<str> = [],
+    pub help: bool = false,
+    pub version: bool = false,
+    pub error: Option<str> = .None,
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0u64
+    let positional_only: bool = false
+    while i < words.len() {
+        let a: str = words[i]
+        if !positional_only && a == "--" {
+            positional_only = true
+        } else if !positional_only && (a == "-h" || a == "--help") {
+            o.help = true
+        } else if !positional_only && (a == "-v" || a == "--version") {
+            o.version = true
+        } else if !positional_only && (a == "-r" || a == "--raw") {
+            o.raw = true
+        } else if !positional_only && (a == "-l" || a == "--list") {
+            o.list = true
+        } else if !positional_only && (a == "-u" || a == "--update") {
+            o.update = true
+        } else if !positional_only && (a == "-q" || a == "--quiet") {
+            o.quiet = true
+        } else if !positional_only && a == "--short-options" {
+            o.short_options = true
+        } else if !positional_only && a == "--long-options" {
+            o.long_options = true
+        } else if !positional_only && a == "--no-auto-update" {
+            ()
+        } else if !positional_only && (a == "-f" || a == "--render") {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("${a} needs a file")
+                break
+            }
+            o.render_file = .Some(words[i].clone())
+        } else if !positional_only && a.starts_with("--render=") {
+            o.render_file = .Some(a[9..a.len()].clone())
+        } else if !positional_only && (a == "-p" || a == "--platform") {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("${a} needs a platform")
+                break
+            }
+            o.platforms.push(words[i].clone())
+        } else if !positional_only && a.starts_with("--platform=") {
+            o.platforms.push(a[11..a.len()].clone())
+        } else if !positional_only && a == "--pages-dir" {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("--pages-dir needs a directory")
+                break
+            }
+            o.pages_dir = words[i].clone()
+        } else if !positional_only && a.starts_with("--pages-dir=") {
+            o.pages_dir = a[12..a.len()].clone()
+        } else if !positional_only && a == "--color" {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("--color needs a value")
+                break
+            }
+        } else if !positional_only && a.starts_with("--color=") {
+            ()
+        } else if !positional_only && (a == "-L" || a == "--language") {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("${a} needs a value")
+                break
+            }
+        } else if !positional_only && a.starts_with("--language=") {
+            ()
+        } else if !positional_only && a.starts_with("-") && a.len() > 1u64 {
+            o.error = .Some("unknown option: ${a}")
+            break
+        } else {
+            o.command.push(a.clone())
+        }
+        i += 1u64
+    }
+    o
+}
+
+pub fn default_platforms() -> Vec<str> {
+    let out: Vec<str> = []
+    for p in ["linux", "common", "osx", "windows", "android", "freebsd", "netbsd", "openbsd", "sunos"] {
+        out.push(p.clone())
+    }
+    out
+}
+
+pub fn page_name(parts: [str]) -> str {
+    let out: str = ""
+    for p in parts {
+        if out.len() > 0u64 { out.push("-") }
+        out.push(p)
+    }
+    out
+}
+
+fn is_escaped_open(s: str, at: u64) -> bool {
+    at >= 2u64 && s.byte(at - 2u64) == '\\' && s.byte(at - 1u64) == '\\' && s.byte(at) == '{' && at + 1u64 < s.len() && s.byte(at + 1u64) == '{'
+}
+
+fn render_placeholder(inner: str, short_options: bool) -> Option<str> {
+    if inner.len() < 2u64 || !inner.starts_with("[") || !inner.ends_with("]") { return .None }
+    let body: str = inner[1..inner.len() - 1u64]
+    let i: u64 = 0u64
+    while i < body.len() {
+        let b: u8 = body.byte(i)
+        if b == '[' || b == ']' { return .None }
+        i += 1u64
+    }
+    let first_end: u64 = 0u64
+    let last_pos: u64 = 0u64
+    let has_pipe: bool = false
+    let i: u64 = 0u64
+    while i < body.len() {
+        if body.byte(i) == '|' {
+            if !has_pipe { first_end = i }
+            last_pos = i
+            has_pipe = true
+        }
+        i += 1u64
+    }
+    let first: str = if has_pipe { body[0..first_end].clone() } else { body.clone() }
+    let last: str = if has_pipe { body[last_pos + 1u64..body.len()].clone() } else { body.clone() }
+    if short_options { .Some(first) } else { .Some(last) }
+}
+
+fn unescape_braces(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        if i + 4u64 <= n && s.byte(i) == '\\' && s.byte(i + 1u64) == '{' && s.byte(i + 2u64) == '\\' && s.byte(i + 3u64) == '{' {
+            out.push_str("{{")
+            i += 4u64
+        } else if i + 4u64 <= n && s.byte(i) == '\\' && s.byte(i + 1u64) == '}' && s.byte(i + 2u64) == '\\' && s.byte(i + 3u64) == '}' {
+            out.push_str("}}")
+            i += 4u64
+        } else {
+            out.push_byte(s.byte(i))
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn render_command(cmd: str, short_options: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cmd.len() + 16u64)
+    let n: u64 = cmd.len()
+    let i: u64 = 0u64
+    while i < n {
+        if i + 4u64 <= n && cmd.byte(i) == '\\' && cmd.byte(i + 1u64) == '{' && cmd.byte(i + 2u64) == '\\' && cmd.byte(i + 3u64) == '{' {
+            out.push_str("{{")
+            i += 4u64
+        } else if i + 4u64 <= n && cmd.byte(i) == '\\' && cmd.byte(i + 1u64) == '}' && cmd.byte(i + 2u64) == '\\' && cmd.byte(i + 3u64) == '}' {
+            out.push_str("}}")
+            i += 4u64
+        } else if i + 2u64 <= n && cmd.byte(i) == '{' && cmd.byte(i + 1u64) == '{' {
+            let end: Option<u64> = .None
+            let j: u64 = i + 2u64
+            while j + 1u64 < n {
+                if j + 4u64 <= n && cmd.byte(j) == '\\' && cmd.byte(j + 1u64) == '}' && cmd.byte(j + 2u64) == '\\' && cmd.byte(j + 3u64) == '}' {
+                    j += 4u64
+                    continue
+                }
+                if j + 4u64 <= n && cmd.byte(j) == '\\' && cmd.byte(j + 1u64) == '{' && cmd.byte(j + 2u64) == '\\' && cmd.byte(j + 3u64) == '{' {
+                    j += 4u64
+                    continue
+                }
+                if cmd.byte(j) == '}' && cmd.byte(j + 1u64) == '}' {
+                    end = .Some(j)
+                    break
+                }
+                j += 1u64
+            }
+            match end {
+                .Some(stop) => {
+                    let inner_raw: str = cmd[i + 2u64..stop].clone()
+                    let inner: str = unescape_braces(inner_raw)
+                    match render_placeholder(inner, short_options) {
+                        .Some(opt) => out.push_str(opt),
+                        .None => out.push_str(inner),
+                    }
+                    i = stop + 2u64
+                },
+                .None => {
+                    out.push_str("{{")
+                    i += 2u64
+                },
+            }
+        } else {
+            out.push_byte(cmd.byte(i))
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn render_page(raw: str, short_options: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 64u64)
+    for line in raw.lines() {
+        if line.starts_with("#") {
+            continue
+        } else if line.starts_with("> ") {
+            out.push_str("  ")
+            out.push_str(line[2..line.len()])
+            out.push_byte('\n')
+        } else if line.starts_with("- ") {
+            out.push_str("  ")
+            out.push_str(line[2..line.len()])
+            out.push_byte('\n')
+        } else if line.len() >= 2u64 && line.starts_with("`") && line.ends_with("`") {
+            let cmd: str = line[1..line.len() - 1u64]
+            out.push_str("      ")
+            out.push_str(render_command(cmd, short_options))
+            out.push_byte('\n')
+        } else if line.len() == 0u64 {
+            out.push_byte('\n')
+        } else {
+            out.push_str(line)
+            out.push_byte('\n')
+        }
+    }
+    out.push_byte('\n')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn write_stdout_bytes(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(bytes)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn own_pages_dir() -> str needs { std.sys.Env } {
+    let cache: str = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if cache.len() > 0u64 { return "${cache}/btldr/tldr-pages/pages.en" }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    "${home}/.cache/btldr/tldr-pages/pages.en"
+}
+
+priv fn tealdeer_pages_dir() -> str needs { std.sys.Env } {
+    let cache: str = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if cache.len() > 0u64 { return "${cache}/tealdeer/tldr-pages/pages.en" }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    "${home}/.cache/tealdeer/tldr-pages/pages.en"
+}
+
+priv fn resolve_pages_dir(o: Options) -> str needs { std.sys.Env, std.sys.Fs } {
+    if o.pages_dir.len() > 0u64 { return o.pages_dir.clone() }
+    let env_dir: str = std.sys.Env.var("BTLDR_PAGES_DIR") ?? ""
+    if env_dir.len() > 0u64 { return env_dir }
+    let own: str = own_pages_dir()
+    if path_exists(own) { return own }
+    let td: str = tealdeer_pages_dir()
+    if path_exists(td) { return td }
+    own
+}
+
+fn find_page(pages_dir: str, name: str, platforms: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for p in platforms {
+        let path: str = std.path.join(pages_dir, "${p}/${name}.md")
+        let exists: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        if exists {
+            let text: str = try { std.sys.Fs.read_text(path)? } catch {
+                std.sys.IoError { .. } => continue,
+                std.Malformed { .. } => continue,
+            }
+            return .Some(text)
+        }
+    }
+    .None
+}
+
+fn run_list(o: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let pages_dir: str = resolve_pages_dir(o)
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(pages_dir)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("btldr: cannot read pages directory ${pages_dir}")
+            return 1u8
+        },
+    }
+    let names: std.Set<str> = std.Set.new<str>()
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.Dir) { continue }
+        if e.name == "dos" || e.name == "cisco-ios" { continue }
+        let dir: str = std.path.join(pages_dir, e.name)
+        let files: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => continue,
+        }
+        for f in files {
+            if f.name.ends_with(".md") {
+                let stem: str = f.name[0..f.name.len() - 3u64].clone()
+                names.insert(stem)
+            }
+        }
+    }
+    let sorted: Vec<str> = []
+    for x in names.items_view() { sorted.push(x.clone()) }
+    sorted.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
+    for n in sorted {
+        out.push_str(n)
+        out.push_byte('\n')
+    }
+    write_stdout_bytes(out.view_of())
+}
+
+fn update_dir(o: Options) -> str needs { std.sys.Env } {
+    if o.pages_dir.len() > 0u64 { return o.pages_dir.clone() }
+    let env_dir: str = std.sys.Env.var("BTLDR_PAGES_DIR") ?? ""
+    if env_dir.len() > 0u64 { return env_dir }
+    own_pages_dir()
+}
+
+fn safe_archive_path(path: str) -> bool {
+    if path.len() == 0u64 || path.starts_with("/") || path.contains("\\") { return false }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= path.len() {
+        if i == path.len() || path.byte(i) == '/' {
+            let seg: str = path[start..i]
+            if seg == "." || seg == ".." { return false }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn run_update(o: Options) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let current: str = "https://github.com/tldr-pages/tldr/releases/latest/download/tldr-pages.en.zip"
+    let attempts: u64 = 0u64
+    let final_resp: Option<http.ClientResponse> = .None
+    while attempts < 5u64 && final_resp is .None {
+        attempts += 1u64
+        let req: http.ClientRequest = http.ClientRequest.get(current).with_max_response_bytes(67_108_864u64)
+        let resp_res: Result<http.ClientResponse, http.ClientError> = try { .Ok(http.Client.execute(req)?) } catch { e => .Err(e) }
+        let resp: http.ClientResponse = match resp_res {
+            .Ok(r) => r,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("btldr: update download failed: ${e.describe()}")
+                return 1u8
+            },
+        }
+        let status: u16 = resp.status
+        if status == 301u16 || status == 302u16 || status == 303u16 || status == 307u16 || status == 308u16 {
+            match resp.header("location") {
+                .Some(loc) => {
+                    if loc.starts_with("https://") || loc.starts_with("http://") {
+                        current = loc.clone()
+                    } else {
+                        std.sys.Stdio.eprintln("btldr: unsupported redirect location: ${loc}")
+                        return 1u8
+                    }
+                },
+                .None => {
+                    std.sys.Stdio.eprintln("btldr: redirect without Location header")
+                    return 1u8
+                },
+            }
+        } else if resp.is_ok() {
+            final_resp = .Some(resp)
+        } else {
+            std.sys.Stdio.eprintln("btldr: update HTTP ${status}")
+            return 1u8
+        }
+    }
+    let resp: http.ClientResponse = match final_resp {
+        .Some(r) => r,
+        .None => {
+            std.sys.Stdio.eprintln("btldr: too many redirects")
+            return 1u8
+        },
+    }
+    let zip_res: Result<zip.Archive, zip.Error> = try { .Ok(zip.Archive.from_bytes_with(resp.body.view_of(), zip.Options.default())?) } catch { e => .Err(e) }
+    let archive: zip.Archive = match zip_res {
+        .Ok(a) => a,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("btldr: invalid zip archive: $e")
+            return 1u8
+        },
+    }
+    let out_dir: str = update_dir(o)
+    let out_dir_fallback: str = out_dir.clone()
+    let opts: zip.Options = zip.Options.default()
+    let entries: [zip.Entry] = zip.Archive.entries(archive)
+    let count: u64 = entries.len()
+    let written: u64 = 0u64
+    let i: u64 = 0u64
+    while i < count {
+        let path: str = entries[i].path
+        i += 1u64
+        if !path.ends_with(".md") { continue }
+        if !safe_archive_path(path) {
+            std.sys.Stdio.eprintln("btldr: refusing unsafe archive path: ${path}")
+            return 1u8
+        }
+        let data_res: Result<Vec<u8>, zip.Error> = try { .Ok(zip.Archive.bytes_at(archive, i - 1u64, opts)?) } catch { e => .Err(e) }
+        let data: Vec<u8> = match data_res {
+            .Ok(v) => v,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("btldr: cannot extract ${path}: $e")
+                return 1u8
+            },
+        }
+        let full: str = std.path.join(out_dir, path)
+        let parent: str = std.path.parent(full) ?? out_dir_fallback
+        let made: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.make_dir_all(parent)?) } catch { e => .Err(e) }
+        match made {
+            .Ok(()) => (),
+            .Err(_) => {
+                std.sys.Stdio.eprintln("btldr: cannot create ${parent}")
+                return 1u8
+            },
+        }
+        let wrote: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write(full, data)?) } catch { e => .Err(e) }
+        match wrote {
+            .Ok(()) => written += 1u64,
+            .Err(_) => {
+                std.sys.Stdio.eprintln("btldr: cannot write ${full}")
+                return 1u8
+            },
+        }
+    }
+    if !o.quiet { std.sys.Stdio.write_out("btldr: wrote ${written} pages to ${out_dir}\n") catch { std.sys.IoError { .. } => return 1u8 } }
+    0u8
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, http.Client } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("btldr: ${msg}")
+        std.sys.Stdio.eprintln("try 'btldr --help'")
+        return 2u8
+    }
+    if o.help { return write_stdout_bytes(HELP) }
+    if o.version { return write_stdout_bytes("${VERSION}\n") }
+    if o.update { return run_update(o) }
+    if o.list { return run_list(o) }
+    if o.render_file is .Some(path) {
+        let raw: str = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("btldr: cannot read ${path}")
+                return 1u8
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("btldr: ${path} is not valid UTF-8")
+                return 1u8
+            },
+        }
+        if o.raw { return write_stdout_bytes(raw) }
+        let rendered: str = render_page(raw, o.short_options && !o.long_options)
+        return write_stdout_bytes(rendered)
+    }
+    if o.command.len() == 0u64 {
+        std.sys.Stdio.eprintln("btldr: missing command")
+        std.sys.Stdio.eprintln("try 'btldr --help'")
+        return 2u8
+    }
+    let pages_dir: str = resolve_pages_dir(o)
+    let platforms: Vec<str> = if o.platforms.len() > 0u64 {
+        let p: Vec<str> = o.platforms
+        let has_common: bool = false
+        for x in p { if x == "common" { has_common = true } }
+        if !has_common { p.push("common") }
+        p
+    } else {
+        default_platforms()
+    }
+    let name: str = page_name(o.command.view_of())
+    if name == "." || name == ".." || name.contains("/") {
+        std.sys.Stdio.eprintln("btldr: invalid page name: ${name}")
+        return 1u8
+    }
+    let found: Option<str> = find_page(pages_dir, name, platforms)
+    let raw: str = match found {
+        .Some(t) => t,
+        .None => {
+            std.sys.Stdio.eprintln("btldr: page '${name}' was not found")
+            return 1u8
+        },
+    }
+    if o.raw { return write_stdout_bytes(raw) }
+    let rendered: str = render_page(raw, o.short_options && !o.long_options)
+    write_stdout_bytes(rendered)
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

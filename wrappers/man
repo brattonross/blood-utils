@@ -1,0 +1,17 @@
+#!/bin/sh
+self=$0
+case $self in
+    */*) here=${self%/*} ;;
+    *) here=$HOME/.local/bin ;;
+esac
+if [ "$#" -eq 0 ]; then
+    exec /usr/bin/man "$@"
+fi
+for arg in "$@"; do
+    case "$arg" in
+        -k|-f|-a|-l|-K|-P|-C|-S|-T|-H|-B|-I|-d|-D|-R|-L|--apropos|--whatis|--all|--local-file|--global-apropos|--pager|--config-file|--sections|--troff-device|--html|--browser|--ditroff|--debug|--warnings|--recode|--locale|--help|--usage)
+            exec /usr/bin/man "$@"
+            ;;
+    esac
+done
+exec "$here/bman" "$@"

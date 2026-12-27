@@ -1,0 +1,72 @@
+namespace bview
+
+test "options parse pages, searches and flags" {
+    let a: Options = parse_options(["doc.pdf"])
+    assert a.error is .None && a.path == "doc.pdf" && a.page == 0u64 && a.search == ""
+    let b: Options = parse_options(["-p", "3", "--search=hello", "doc.pdf"])
+    assert b.error is .None && b.page == 3u64 && b.search == "hello"
+    let c: Options = parse_options(["--info", "doc.pdf"])
+    assert c.error is .None && c.info
+    assert parse_options(["--bogus"]).error is .Some(_)
+    assert parse_options(["-p", "0", "x.pdf"]).error is .Some(_)
+    assert parse_options(["a.pdf", "b.pdf"]).error is .Some(_)
+}
+
+test "split_pages and case-insensitive search" {
+    let text: str = "Alpha\nBeta\n\u{c}Gamma\nbeta two\n\u{c}"
+    let pages: Vec<str> = split_pages(text)
+    assert pages.len() == 2u64
+    assert pages[0] == "Alpha\nBeta\n"
+    assert pages[1] == "Gamma\nbeta two\n"
+    let hits: Vec<(u64, str)> = find_lines(text, "BETA")
+    assert hits.len() == 2u64
+    assert hits[0].0 == 1u64 && hits[0].1 == "Beta"
+    assert hits[1].0 == 2u64 && hits[1].1 == "beta two"
+}
+priv fn fuzz_text(mut t: std.Tape, max: u64) -> str {
+    let alphabet: str = "abcXYZ012 \n\t\u{c}[]()-_.:/%\\"
+    let n: u64 = t.pick(max)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven text extraction and options never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 19] = [
+        "-p", "--page", "2", "--page=3", "--page=0", "--search", "x",
+        "--search=", "-s", "-r", "--raw", "-i", "--info", "--bogus",
+        "doc.pdf", "a.pdf", "0", "", "-",
+    ]
+    for _ in 0..8u64 {
+        let raw: str = fuzz_text(mut t, 64u64)
+        let _ = normalize_text(raw)
+        let pages: Vec<str> = split_pages(raw)
+        let needle: str = fuzz_text(mut t, 16u64)
+        let hits: Vec<(u64, str)> = find_lines(raw, needle)
+        for h in hits {
+            assert h.0 >= 1u64 && h.0 <= pages.len()
+        }
+        let n: u64 = t.pick(8u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            if t.pick(3u64) == 0u64 {
+                args.push(fuzz_text(mut t, 24u64))
+            } else {
+                args.push(pool[t.pick(pool.len())].clone())
+            }
+        }
+        let _ = parse_options(args.view_of())
+        let blen: u64 = t.pick(64u64)
+        let bytes: Vec<u8> = Vec.with_capacity(blen + 10u64)
+        if t.pick(2u64) == 0u64 {
+            bytes.push_str("%PDF-1.7\n")
+        }
+        for _ in 0..blen { bytes.push(t.pick(256u64).to_u8()) }
+        let res: Result<str, str> = extract_pdf(bytes.view_of())
+        if res is .Ok(text) {
+            assert text.len() >= 0u64
+        } else {
+            assert res is .Err(_)
+        }
+    }
+}

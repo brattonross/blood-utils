@@ -1,0 +1,75 @@
+namespace btorrent
+
+test "bencode roundtrip and parse" {
+    let bytes: Vec<u8> = std.bytes.of_str("d4:infod6:lengthi4e4:name5:hello12:piece lengthi4e6:pieces3:abcee")
+    let v: Value = parse(bytes.view_of())?
+    let enc: Vec<u8> = encode(v)
+    assert std.bytes.eq(enc.view_of(), bytes.view_of())
+    let bad: Result<Value, Error> = try { .Ok(parse(std.bytes.of_str("i12").view_of())?) } catch { e => .Err(e) }
+    assert bad is .Err(_)
+}
+
+test "torrent parsing and piece verification" {
+    let data: str = "0123456789"
+    let pieces: std.bytes.Bytes = std.bytes.Bytes.new()
+    let p0: [u8; 20] = std.crypto.sha1(std.bytes.of_str("0123").view_of())
+    let p1: [u8; 20] = std.crypto.sha1(std.bytes.of_str("4567").view_of())
+    let p2: [u8; 20] = std.crypto.sha1(std.bytes.of_str("89").view_of())
+    for b in p0 { pieces.push_byte(b) }
+    for b in p1 { pieces.push_byte(b) }
+    for b in p2 { pieces.push_byte(b) }
+    let info_entries: Vec<(Vec<u8>, Value)> = [
+        (std.bytes.of_str("length"), Value.Int(10i64)),
+        (std.bytes.of_str("name"), Value.Bytes(std.bytes.of_str("test.bin"))),
+        (std.bytes.of_str("piece length"), Value.Int(4i64)),
+        (std.bytes.of_str("pieces"), Value.Bytes(pieces.into_vec())),
+    ]
+    let info_val: Value = Value.Dict(info_entries)
+    let expected_hash: [u8; 20] = std.crypto.sha1(encode(info_val).view_of())
+    let top_entries: Vec<(Vec<u8>, Value)> = [
+        (std.bytes.of_str("announce"), Value.Bytes(std.bytes.of_str("http://tracker.test/announce"))),
+        (std.bytes.of_str("info"), info_val),
+    ]
+    let torrent_bytes: Vec<u8> = encode(Value.Dict(top_entries))
+    let t: Torrent = parse_torrent(torrent_bytes.view_of())?
+    assert t.name == "test.bin" && t.length == 10u64 && t.piece_length == 4u64
+    assert t.pieces.len() == 60u64
+    assert std.bytes.eq(t.info_hash, expected_hash)
+    let good: (u64, u64, u64) = verify_data(t, std.bytes.of_str(data).view_of())
+    assert good.1 == 3u64 && good.2 == 0u64
+    let bad: Vec<u8> = std.bytes.of_str("012X456789")
+    let res: (u64, u64, u64) = verify_data(t, bad.view_of())
+    assert res.2 == 1u64
+}
+priv fn fuzz_bytes(mut t: std.Tape) -> Vec<u8> {
+    let alphabet: str = "0123456789:iedlaex-"
+    let n: u64 = t.pick(96u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n {
+        if t.pick(8u64) == 0u64 {
+            b.push_byte(t.pick(256u64).to_u8())
+        } else {
+            b.push_byte(alphabet.byte(t.pick(alphabet.len())))
+        }
+    }
+    b.into_vec()
+}
+
+test "fuzz: arbitrary bencode bytes never trap" (seed: u64, mut t: std.Tape) {
+    for _ in 0..12u64 {
+        let data: Vec<u8> = fuzz_bytes(mut t)
+        let r: Result<Value, Error> = try { .Ok(parse(data.view_of())?) } catch { e => .Err(e) }
+        if r is .Ok(v) {
+            let enc: Vec<u8> = encode(v)
+            assert enc.len() > 0u64
+            let again: Result<Value, Error> = try { .Ok(parse(enc.view_of())?) } catch { e => .Err(e) }
+            assert again is .Ok(_)
+        } else {
+            assert r is .Err(_)
+        }
+        let tr: Result<Torrent, Error> = try { .Ok(parse_torrent(data.view_of())?) } catch { e => .Err(e) }
+        if tr is .Ok(tor) {
+            let _ = verify_data(tor, data.view_of())
+        }
+    }
+}

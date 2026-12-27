@@ -1,0 +1,142 @@
+namespace btorrent
+
+pub struct Error {
+    pub message: str = "",
+}
+
+pub enum Value {
+    Int(i64)
+    Bytes(Vec<u8>)
+    List(Vec<Value>)
+    Dict(Vec<(Vec<u8>, Value)>)
+}
+
+struct Parser {
+    data: Vec<u8> = [],
+    pos: u64 = 0u64,
+}
+
+fn fail_at(p: Parser, msg: str) -> Error {
+    Error { message: "${msg} at byte ${p.pos}" }
+}
+
+fn parse_int(mut p: Parser) -> Value fails { Error } {
+    let neg: bool = p.pos < p.data.len() && p.data[p.pos] == 45u8
+    if neg { p.pos += 1u64 }
+    let digits_start: u64 = p.pos
+    let val: i64 = 0i64
+    while p.pos < p.data.len() && p.data[p.pos] >= 48u8 && p.data[p.pos] <= 57u8 {
+        if p.pos - digits_start >= 18u64 { fail fail_at(p, "integer too long") }
+        val = val * 10i64 + (p.data[p.pos] - 48u8).to_i64()
+        p.pos += 1u64
+    }
+    if p.pos == digits_start || p.pos >= p.data.len() || p.data[p.pos] != 101u8 { fail fail_at(p, "malformed integer") }
+    p.pos += 1u64
+    if neg { val = -val }
+    Value.Int(val)
+}
+
+fn parse_bytes(mut p: Parser) -> Value fails { Error } {
+    let start: u64 = p.pos
+    let len: u64 = 0u64
+    while p.pos < p.data.len() && p.data[p.pos] >= 48u8 && p.data[p.pos] <= 57u8 {
+        if len > 100_000_000u64 { fail fail_at(p, "length too large") }
+        len = len * 10u64 + (p.data[p.pos] - 48u8).to_u64()
+        p.pos += 1u64
+    }
+    if p.pos == start || p.pos >= p.data.len() || p.data[p.pos] != 58u8 { fail fail_at(p, "malformed byte string") }
+    p.pos += 1u64
+    if len > p.data.len() - p.pos { fail fail_at(p, "truncated byte string") }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len { out.push(p.data[p.pos + i]); i += 1u64 }
+    p.pos += len
+    Value.Bytes(out)
+}
+
+fn parse_value(mut p: Parser) -> Value fails { Error } {
+    if p.pos >= p.data.len() { fail fail_at(p, "unexpected end") }
+    let b: u8 = p.data[p.pos]
+    if b == 105u8 {
+        p.pos += 1u64
+        return parse_int(mut p)?
+    } else if b >= 48u8 && b <= 57u8 {
+        return parse_bytes(mut p)?
+    } else if b == 108u8 {
+        p.pos += 1u64
+        let items: Vec<Value> = []
+        while p.pos < p.data.len() && p.data[p.pos] != 101u8 {
+            items.push(parse_value(mut p)?)
+        }
+        if p.pos >= p.data.len() { fail fail_at(p, "unterminated list") }
+        p.pos += 1u64
+        return Value.List(move items)
+    } else if b == 100u8 {
+        p.pos += 1u64
+        let entries: Vec<(Vec<u8>, Value)> = []
+        while p.pos < p.data.len() && p.data[p.pos] != 101u8 {
+            let kb: Value = parse_bytes(mut p)?
+            let kbuf: Vec<u8> = match kb { Value.Bytes(b) => b, _ => fail fail_at(p, "bad key") }
+            let val: Value = parse_value(mut p)?
+            entries.push((move kbuf, move val))
+        }
+        if p.pos >= p.data.len() { fail fail_at(p, "unterminated dict") }
+        p.pos += 1u64
+        return Value.Dict(move entries)
+    }
+    fail fail_at(p, "unknown bencode tag")
+}
+
+pub fn parse(data: [u8]) -> Value fails { Error } {
+    let bytes: Vec<u8> = Vec.with_capacity(data.len())
+    for b in data { bytes.push(b) }
+    let p: Parser = Parser { data: bytes, pos: 0u64 }
+    parse_value(mut p)?
+}
+
+pub fn encode(v: Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    encode_into(v, mut out)
+    out
+}
+
+fn push_len(mut out: Vec<u8>, n: u64) {
+    let s: str = "${n}"
+    let sb: [u8] = s
+    let i: u64 = 0u64
+    while i < sb.len() { out.push(sb[i]); i += 1u64 }
+}
+
+fn encode_bytes(mut out: Vec<u8>, b: [u8]) {
+    push_len(mut out, b.len())
+    out.push(58u8)
+    let i: u64 = 0u64
+    while i < b.len() { out.push(b[i]); i += 1u64 }
+}
+
+fn encode_into(v: Value, mut out: Vec<u8>) {
+    match v {
+        Value.Int(n) => {
+            out.push(105u8)
+            let s: str = "${n}"
+            let sb: [u8] = s
+            let i: u64 = 0u64
+            while i < sb.len() { out.push(sb[i]); i += 1u64 }
+            out.push(101u8)
+        },
+        Value.Bytes(b) => encode_bytes(mut out, b.view_of()),
+        Value.List(items) => {
+            out.push(108u8)
+            for item in items { encode_into(item, mut out) }
+            out.push(101u8)
+        },
+        Value.Dict(entries) => {
+            out.push(100u8)
+            for pair in entries {
+                encode_bytes(mut out, pair.0.view_of())
+                encode_into(pair.1, mut out)
+            }
+            out.push(101u8)
+        },
+    }
+}

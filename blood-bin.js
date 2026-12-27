@@ -1,4 +1,4 @@
-const version = "0.0.23"
+const version = "0.0.24"
 const mac = thorn.platform === "darwin-arm64"
 const release = `https://github.com/anomalyco/blood/releases/download/v${version}`
 

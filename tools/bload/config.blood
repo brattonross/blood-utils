@@ -1,0 +1,391 @@
+namespace bload
+
+pub struct Algorithm {
+    pub algo: str = "",
+    pub params: str = "",
+}
+
+pub struct Device {
+    pub name: str = "",
+    pub host_limit: Option<u64> = .None,
+    pub zram_size: Option<str> = .None,
+    pub compression: str = "",
+    pub writeback: Option<str> = .None,
+    pub resident_limit: Option<str> = .None,
+    pub swap_priority: i64 = 100i64,
+    pub mount_point: Option<str> = .None,
+    pub fs_type: Option<str> = .None,
+    pub options: str = "discard",
+    pub fraction: Option<f64> = .None,
+    pub max_zram_present: bool = false,
+    pub max_zram: Option<u64> = .None,
+    pub disksize: u64 = 0u64,
+    pub mem_limit: u64 = 0u64,
+}
+
+pub fn is_swap(d: Device) -> bool {
+    if d.mount_point is .Some(_) { return false }
+    match d.fs_type {
+        .Some(f) => f == "swap",
+        .None => true,
+    }
+}
+
+pub fn effective_fs_type(d: Device) -> str {
+    match d.fs_type {
+        .Some(f) => f.clone(),
+        .None => if is_swap(d) { "swap" } else { "ext2" },
+    }
+}
+
+pub fn parse_optional_size(v: str) -> Option<u64> fails { Error } {
+    if v == "none" { return .None }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(v)?) } catch {
+        std.Malformed { .. } => fail Error { message: "failed to parse optional size \"${v}\"" },
+        std.Overflow { .. } => fail Error { message: "failed to parse optional size \"${v}\"" },
+    }
+    match parsed {
+        .Some(n) => .Some(n),
+        .None => .None,
+    }
+}
+
+fn parse_i64(v: str) -> i64 fails { Error } {
+    let parsed: Option<i64> = try { .Some(std.num.parse_i64(v)?) } catch {
+        std.Malformed { .. } => fail Error { message: "bad integer: ${v}" },
+        std.Overflow { .. } => fail Error { message: "bad integer: ${v}" },
+    }
+    match parsed {
+        .Some(n) => n,
+        .None => fail Error { message: "bad integer: ${v}" },
+    }
+}
+
+fn parse_f64(v: str) -> f64 fails { Error } {
+    let parsed: Option<f64> = try { .Some(std.num.parse_f64(v)?) } catch {
+        std.Malformed { .. } => fail Error { message: "bad number: ${v}" },
+    }
+    match parsed {
+        .Some(n) => n,
+        .None => fail Error { message: "bad number: ${v}" },
+    }
+}
+
+fn verify_abs(key: str, v: str) -> str fails { Error } {
+    if !v.starts_with("/") { fail Error { message: "${key} ${v} is not absolute" } }
+    let text: str = v
+    if text.contains("/../") || text.ends_with("/..") { fail Error { message: "${key} ${v} is not normalized" } }
+    v.clone()
+}
+
+fn trim(s: str) -> str {
+    s.trim().clone()
+}
+
+fn add_device(mut devices: Vec<Device>, name: str) -> u64 {
+    let i: u64 = 0u64
+    while i < devices.len() {
+        if devices[i].name == name { return i }
+        i += 1u64
+    }
+    devices.push(Device { name: name.clone() })
+    devices.len() - 1u64
+}
+
+fn apply_key(mut d: Device, key: str, val: str) fails { Error } {
+    if key == "host-memory-limit" || key == "memory-limit" {
+        d.host_limit = parse_optional_size(val)?
+    } else if key == "zram-size" {
+        d.zram_size = .Some(val.clone())
+    } else if key == "zram-resident-limit" {
+        d.resident_limit = .Some(val.clone())
+    } else if key == "compression-algorithm" {
+        d.compression = val.clone()
+    } else if key == "writeback-device" {
+        d.writeback = .Some(verify_abs(key, val)?)
+    } else if key == "swap-priority" {
+        let p: i64 = parse_i64(val)?
+        if p < -1i64 || p > 32767i64 { fail Error { message: "Swap priority ${p} out of range" } }
+        d.swap_priority = p
+    } else if key == "mount-point" {
+        d.mount_point = .Some(verify_abs(key, val)?)
+    } else if key == "fs-type" {
+        d.fs_type = .Some(val.clone())
+    } else if key == "options" {
+        d.options = val.clone()
+    } else if key == "zram-fraction" {
+        let f: f64 = parse_f64(val)?
+        if f < 0.0 { fail Error { message: "${key}=${f} < 0" } }
+        d.fraction = .Some(f)
+    } else if key == "max-zram-size" {
+        d.max_zram_present = true
+        d.max_zram = parse_optional_size(val)?
+    }
+}
+
+fn parse_into(mut devices: Vec<Device>, text: str) fails { Error } {
+    let section: str = ""
+    let current: u64 = 0u64
+    for raw in text.lines() {
+        let line: str = trim(raw)
+        if line.len() == 0u64 || line.starts_with("#") || line.starts_with(";") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            let name: str = line[1..line.len() - 1u64].clone()
+            if name.starts_with("zram") && name[4..name.len()].len() > 0u64 {
+                let rest: str = name[4..name.len()].clone()
+                let ok: bool = rest.len() > 0u64
+                for i in 0..rest.len() {
+                    let b: u8 = rest.byte(i)
+                    if b < 48u8 || b > 57u8 { ok = false }
+                }
+                if ok {
+                    section = name.clone()
+                    current = add_device(mut devices, name)
+                } else {
+                    section = ""
+                }
+            } else {
+                section = ""
+            }
+            continue
+        }
+        let eq: Option<u64> = find_char(line, '=')
+        let at: u64 = eq ?? line.len()
+        let key: str = trim(line[0..at])
+        let val: str = if at < line.len() { trim(line[at + 1u64..line.len()]) } else { "" }
+        if section.len() == 0u64 {
+            continue
+        }
+        apply_key(mut devices[current], key, val)?
+    }
+}
+
+fn find_char(s: str, ch: u8) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == ch { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+fn list_confs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if e.name.ends_with(".conf") && e.kind is std.sys.FileKind.File { out.push(e.name.clone()) }
+    }
+    out
+}
+
+fn locate_fragments(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let bases: [str; 4] = ["usr/lib", "usr/local/lib", "etc", "run"]
+    let names: Vec<str> = []
+    let paths: Vec<str> = []
+    let main_found: bool = false
+    let main_path: str = ""
+    let bases_rev_i: i64 = 3i64
+    while bases_rev_i >= 0i64 {
+        let base: str = bases[bases_rev_i.to_u64()]
+        let candidate: str = std.path.join(root, "${base}/systemd/zram-generator.conf")
+        let exists: bool = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+        if !main_found && exists {
+            main_found = true
+            main_path = candidate
+        }
+        bases_rev_i -= 1i64
+    }
+    let out: Vec<str> = []
+    if main_found { out.push(main_path) }
+    let p = 0u64
+    while p < 4u64 {
+        let dir: str = std.path.join(root, "${bases[p]}/systemd/zram-generator.conf.d")
+        for name in list_confs(dir) {
+            let full: str = std.path.join(dir, name)
+            let replaced: bool = false
+            let j: u64 = 0u64
+            while j < names.len() {
+                if names[j] == name {
+                    paths[j] = full.clone()
+                    replaced = true
+                    break
+                }
+                j += 1u64
+            }
+            if !replaced {
+                names.push(name.clone())
+                paths.push(full.clone())
+            }
+        }
+        p += 1u64
+    }
+    let order: Vec<u64> = Vec.with_capacity(names.len())
+    for i in 0..names.len() { order.push(i) }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering { names[a].cmp(names[b]) })
+    for oi in order { out.push(paths[oi].clone()) }
+    out
+}
+
+pub fn kernel_zram_option(root: str) -> Option<bool> needs { std.sys.Fs } {
+    let path: str = std.path.join(root, "proc/cmdline")
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let clean: str = text.trim().clone()
+    let toks: Vec<str> = clean.split(" ")
+    let i: i64 = toks.len().to_i64() - 1i64
+    while i >= 0i64 {
+        let w: str = toks[i.to_u64()].trim()
+        if w.starts_with("systemd.zram") {
+            let rest: str = w[12..w.len()]
+            if rest.len() == 0u64 || rest == "=1" || rest == "=yes" || rest == "=true" || rest == "=on" { return .Some(true) }
+            if rest == "=0" || rest == "=no" || rest == "=false" || rest == "=off" { return .Some(false) }
+        }
+        i -= 1i64
+    }
+    .None
+}
+
+pub fn total_memory_mb(root: str) -> u64 needs { std.sys.Fs } fails { Error } {
+    let path: str = std.path.join(root, "proc/meminfo")
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail Error { message: "failed to read memory information from ${path}" },
+        std.Malformed { .. } => fail Error { message: "failed to read memory information from ${path}" },
+    }
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.starts_with("MemTotal:") {
+            let fields: Vec<str> = t.split(" ")
+            let val: str = ""
+            for f in fields {
+                if f.len() > 0u64 && !(f.starts_with("MemTotal:")) { val = f; break }
+            }
+            if val.len() == 0u64 { continue }
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(val)?) } catch {
+                std.Malformed { .. } => fail Error { message: "couldn't parse MemTotal" },
+                std.Overflow { .. } => fail Error { message: "couldn't parse MemTotal" },
+            }
+            return match parsed {
+                .Some(kb) => kb / 1024u64,
+                .None => fail Error { message: "couldn't parse MemTotal" },
+            }
+        }
+    }
+    fail Error { message: "couldn't find MemTotal in ${path}" }
+}
+
+fn process_size(d: Device, expr_opt: Option<str>, default_mb: f64, label: str, ram: f64) -> u64 fails { Error } {
+    let mb: f64 = match expr_opt {
+        .Some(expr) => {
+            let res: Result<f64, Error> = try { .Ok(eval(expr, ram)?) } catch { e => .Err(e) }
+            match res {
+                .Ok(v) => v,
+                .Err(e) => fail Error { message: "${d.name} ${label}: ${e.message}" },
+            }
+        },
+        .None => default_mb,
+    }
+    if mb < 0.0 { fail Error { message: "${d.name}: ${label}=${mb} < 0" } }
+    (mb * 1024.0 * 1024.0).to_u64()
+}
+
+fn finish_device(mut d: Device, memtotal_mb: u64) fails { Error } {
+    let disabled: bool = match d.host_limit {
+        .Some(limit) => limit < memtotal_mb,
+        .None => false,
+    }
+    if disabled {
+        d.disksize = 0u64
+        d.mem_limit = 0u64
+        return
+    }
+    let ram: f64 = memtotal_mb.to_f64()
+    if d.fraction is .Some(_) || d.max_zram_present {
+        let frac: f64 = match d.fraction { .Some(f) => f, .None => 0.5 }
+        let max_mb: u64 = match d.max_zram { .Some(v) => v, .None => std.u64.MAX }
+        let mb: u64 = (frac * ram).to_u64()
+        if mb > max_mb { mb = max_mb }
+        d.disksize = mb * 1024u64 * 1024u64
+    } else {
+        let default_mb: f64 = if ram / 2.0 < 4096.0 { ram / 2.0 } else { 4096.0 }
+        d.disksize = process_size(d, d.zram_size, default_mb, "zram-size", ram)?
+    }
+    d.mem_limit = process_size(d, d.resident_limit, 0.0, "zram-resident-limit", ram)?
+}
+
+pub fn load_all(root: str, kernel_override: bool) -> Vec<Device> needs { std.sys.Fs } fails { Error } {
+    let fragments: Vec<str> = locate_fragments(root)
+    let devices: Vec<Device> = []
+    for path in fragments {
+        let text: str = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { .. } => fail Error { message: "cannot read ${path}" },
+            std.Malformed { .. } => fail Error { message: "invalid UTF-8 in ${path}" },
+        }
+        parse_into(mut devices, text)?
+    }
+    if kernel_override {
+        let _ = add_device(mut devices, "zram0")
+    }
+    let memtotal_mb: u64 = total_memory_mb(root)?
+    for i in 0..devices.len() {
+        finish_device(mut devices[i], memtotal_mb)?
+    }
+    devices
+}
+
+pub fn split_algorithms(comp: str) -> Vec<Algorithm> {
+    let out: Vec<Algorithm> = []
+    let toks: Vec<str> = comp.split(" ")
+    for raw in toks {
+        let tok: str = raw.clone()
+        if tok.len() == 0u64 { continue }
+        let open: Option<u64> = find_char(tok, '(')
+        let algo: str = tok.clone()
+        let params: str = ""
+        match open {
+            .Some(pos) => {
+                algo = tok[0..pos].clone()
+                let end: u64 = tok.len()
+                if tok.ends_with(")") { end = tok.len() - 1u64 }
+                if pos + 1u64 <= end {
+                    let pb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - pos)
+                    let k: u64 = pos + 1u64
+                    while k < end {
+                        let b: u8 = tok.byte(k)
+                        if b == ',' { pb.push_byte(' ') } else { pb.push_byte(b) }
+                        k += 1u64
+                    }
+                    params = std.text.from_utf8_lossy(pb.view_of())
+                }
+            },
+            .None => (),
+        }
+        if algo.len() > 0u64 { out.push(Algorithm { algo: algo.clone(), params: params.clone() }) }
+    }
+    out
+}
+
+pub fn clone_device(d: Device) -> Device {
+    Device {
+        name: d.name.clone(),
+        host_limit: d.host_limit,
+        zram_size: match d.zram_size { .Some(v) => .Some(v.clone()), .None => .None },
+        compression: d.compression.clone(),
+        writeback: match d.writeback { .Some(v) => .Some(v.clone()), .None => .None },
+        resident_limit: match d.resident_limit { .Some(v) => .Some(v.clone()), .None => .None },
+        swap_priority: d.swap_priority,
+        mount_point: match d.mount_point { .Some(v) => .Some(v.clone()), .None => .None },
+        fs_type: match d.fs_type { .Some(v) => .Some(v.clone()), .None => .None },
+        options: d.options.clone(),
+        fraction: d.fraction,
+        max_zram_present: d.max_zram_present,
+        max_zram: d.max_zram,
+        disksize: d.disksize,
+        mem_limit: d.mem_limit,
+    }
+}

@@ -1,0 +1,87 @@
+namespace bpac
+
+@derive(Copy)
+pub struct Options {
+    pub ascii: bool = false,
+    pub linear: bool = false,
+    pub unique: bool = false,
+    pub depth: i64 = -1i64,
+    pub reverse: bool = false,
+}
+
+priv fn children_of(db: Db, revs: Vec<RevNode>, opts: Options, name: str) -> Vec<Resolved> {
+    let out: Vec<Resolved> = []
+    let idx: Option<u64> = Db.index_of(db, name)
+    let i: u64 = match idx {
+        .Some(v) => v,
+        .None => return out,
+    }
+    if opts.reverse {
+        for d in revs[i].dependents {
+            out.push(Resolved { name: d.clone(), tree_label: d.clone(), linear_label: d.clone() })
+        }
+    } else {
+        let n: u64 = db.records[i].depends.len()
+        for k in 0..n {
+            let dep: str = db.records[i].depends[k]
+            match Db.resolve(db, dep) {
+                .Some(r) => out.push(r),
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+priv fn append_connector(mut out: std.bytes.Bytes, prefix: str, is_last: bool, ascii: bool) {
+    out.push_str(prefix)
+    if ascii {
+        if is_last { out.push_str("`-") } else { out.push_str("|-") }
+    } else {
+        if is_last { out.push_str("└─") } else { out.push_str("├─") }
+    }
+}
+
+priv fn walk_node(db: Db, revs: Vec<RevNode>, opts: Options, node: Resolved, depth: i64, prefix: str, is_last: bool, root: bool, mut out: std.bytes.Bytes, mut seen: std.Set<str>) {
+    let can_expand: bool = opts.depth < 0i64 || depth < opts.depth
+    let already: bool = seen.contains(node.name)
+    let grow: bool = can_expand && !already
+    if grow { seen.insert(node.name.clone()) }
+    let show: bool = root || !opts.unique || !already
+    let label: str = if opts.linear || opts.unique { node.linear_label } else { node.tree_label }
+    if show {
+        if root || opts.linear || opts.unique {
+            out.push_str(label)
+            out.push_byte('\n')
+        } else {
+            append_connector(mut out, prefix, is_last, opts.ascii)
+            out.push_str(label)
+            out.push_byte('\n')
+        }
+    }
+    if !grow { return }
+    let kids: Vec<Resolved> = children_of(db, revs, opts, node.name)
+    if kids.len() == 0u64 { return }
+    let child_prefix: str = if root {
+        ""
+    } else if is_last {
+        "${prefix}  "
+    } else if opts.ascii {
+        "${prefix}| "
+    } else {
+        "${prefix}│ "
+    }
+    let n: u64 = kids.len()
+    for i in 0..n {
+        let last: bool = i + 1u64 == n
+        walk_node(db, revs, opts, kids[i], depth + 1i64, child_prefix, last, false, mut out, mut seen)
+    }
+}
+
+pub fn render(db: Db, opts: Options, root: Resolved) -> str {
+    let revs: Vec<RevNode> = if opts.reverse { build_reverse(db) } else { [] }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    let seen: std.Set<str> = std.Set.new<str>()
+    walk_node(db, revs, opts, root, 0i64, "", true, true, mut out, mut seen)
+    std.text.from_utf8_lossy(out.view_of())
+}

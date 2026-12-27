@@ -1,0 +1,7 @@
+Package {
+    name: "bcd"
+    version: "0.1.0"
+    src: "."
+    entry: "bcd.main"
+    ffi: Ffi {}
+}

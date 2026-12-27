@@ -1,0 +1,64 @@
+namespace bget
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "parse defaults and output forms" {
+    let o: Options = parse_options(words(["http://example.test/file.bin"]).view_of())
+    assert o.error is .None
+    assert o.url == "http://example.test/file.bin"
+    assert o.output is .None && !o.quiet && o.timeout_ms == 0u64
+    let a: Options = parse_options(words(["-q", "-Oout.bin", "--timeout-ms=2500", "https://example.test/"]).view_of())
+    assert a.error is .None && a.quiet && a.output is .Some("out.bin") && a.timeout_ms == 2500u64
+    let b: Options = parse_options(words(["--output-document", "x", "--timeout-ms", "100", "https://e.test/a"]).view_of())
+    assert b.error is .None && b.output is .Some("x") && b.timeout_ms == 100u64
+}
+
+test "parse rejects missing values and extra URLs" {
+    assert parse_options(words(["-O"]).view_of()).error is .Some(_)
+    assert parse_options(words(["--timeout-ms", "x", "http://a"]).view_of()).error is .Some(_)
+    assert parse_options(words(["--bogus"]).view_of()).error is .Some(_)
+    assert parse_options(words(["http://a", "http://b"]).view_of()).error is .Some(_)
+}
+
+test "basename_from_url handles paths, queries and empty names" {
+    assert basename_from_url("http://a/b/file.txt") == "file.txt"
+    assert basename_from_url("http://a/b/file.txt?x=1#frag") == "file.txt"
+    assert basename_from_url("http://a/") == "index.html"
+    assert basename_from_url("http://a") == "a"
+}
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012-._~:/?#[]@!$&'()*+,;=% "
+    let n: u64 = t.pick(48u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven URLs and download options never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 18] = [
+        "-q", "--quiet", "-O", "out.bin", "--output-document", "x",
+        "--output-document=y", "--timeout-ms", "2500", "--timeout-ms=100",
+        "-Oattached", "-h", "--help", "-v", "--version", "--bogus",
+        "http://a/b", "",
+    ]
+    for _ in 0..8u64 {
+        let url: str = fuzz_text(mut t)
+        let base: str = basename_from_url(url)
+        assert base.len() > 0u64
+        assert !base.contains("?") && !base.contains("#")
+        let n: u64 = t.pick(8u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            if t.pick(3u64) == 0u64 {
+                args.push(fuzz_text(mut t))
+            } else {
+                args.push(pool[t.pick(pool.len())].clone())
+            }
+        }
+        let _ = parse_options(args.view_of())
+    }
+}

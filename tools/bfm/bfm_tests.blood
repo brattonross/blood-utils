@@ -1,0 +1,107 @@
+namespace bfm
+
+priv fn setup_tree() -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/t/adir")?
+    std.sys.Fs.make_dir_all("/t/subdir")?
+    std.sys.write_text("/t/file.txt", "hello\nworld\n")?
+    std.sys.Fs.write("/t/bin.dat", std.bytes.of_str("a\u{0}b"))?
+    std.sys.write_text("/t/.hidden", "secret")?
+    std.sys.write_text("/t/subdir/inside.txt", "inside")?
+}
+
+test "lists directories first, filters hidden and previews files" {
+    provide { std.sys.MemFs } {
+        setup_tree()?
+        let u: Ui = ui_new("/t", false, 80u64, 20u64)
+        assert u.entries.len() == 5u64
+        assert u.view.len() == 4u64
+        let names: Vec<str> = []
+        for i in 0..u.view.len() {
+            let idx: u64 = u.view[i]
+            names.push(u.entries[idx].name.clone())
+        }
+        assert names[0] == "adir" && names[1] == "subdir" && names[2] == "bin.dat" && names[3] == "file.txt"
+        assert selected_path(u) == "/t/adir"
+        assert u.preview.len() == 1u64 && u.preview[0] == "[directory]"
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'j', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'j', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert selected_path(u) == "/t/bin.dat"
+        assert u.preview.len() == 1u64 && u.preview[0] == "[binary file]"
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'j', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert selected_path(u) == "/t/file.txt"
+        assert u.preview.len() == 2u64 && u.preview[0] == "hello" && u.preview[1] == "world"
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'k', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert selected_path(u) == "/t/bin.dat"
+    }
+}
+
+test "hidden toggle, filter and navigation actions" {
+    provide { std.sys.MemFs } {
+        setup_tree()?
+        let u: Ui = ui_new("/t", false, 80u64, 20u64)
+        assert ui_on_event(mut u, terminal.Event.Key { code: '.', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert u.show_hidden && u.view.len() == 5u64
+        assert ui_on_event(mut u, terminal.Event.Key { code: '/', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert u.filtering
+        for c in [102u32, 105u32, 108u32, 101u32] { let _ = ui_on_event(mut u, terminal.Event.Key { code: c, mods: 0u8, kind: terminal.KEY_PRESS }) }
+        assert u.filter == "file" && u.view.len() == 1u64 && selected_path(u) == "/t/file.txt"
+        assert ui_on_event(mut u, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert !u.filtering
+        assert ui_on_event(mut u, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0u8, kind: terminal.KEY_PRESS }) is .Open
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'o', mods: 0u8, kind: terminal.KEY_PRESS }) is .Open
+        assert ui_on_event(mut u, terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert u.filter == "" && u.view.len() == 5u64
+        assert ui_on_event(mut u, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert u.cwd == "/t/adir"
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'h', mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert u.cwd == "/t"
+        assert ui_on_event(mut u, terminal.Event.Key { code: 'q', mods: 0u8, kind: terminal.KEY_PRESS }) is .Quit
+    }
+}
+
+test "contains_ci and lower_ascii" {
+    assert lower_ascii("AbC-1") == "abc-1"
+    assert contains_ci("README.md", "read")
+    assert contains_ci("foo", "")
+    assert !contains_ci("foo", "bar")
+}
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012/-._ \t\n\u{1b}[m\\"
+    let n: u64 = t.pick(64u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven text matching, sanitizing and filtering never trap" (seed: u64, mut t: std.Tape) {
+    for _ in 0..8u64 {
+        let raw1: str = fuzz_text(mut t)
+        let raw2: str = fuzz_text(mut t)
+        let low: str = lower_ascii(raw1)
+        assert low.len() == raw1.len()
+        let _ = contains_ci(raw1, raw2)
+        let limit: u64 = t.pick(10u64)
+        let lines: Vec<str> = sanitize_lines(raw1, limit)
+        assert lines.len() <= limit
+        for line in lines { assert !line.contains("\t") }
+        let u: Ui = Ui { cwd: "/x", width: 80u64, height: 20u64 }
+        let n: u64 = t.pick(8u64)
+        for _ in 0..n {
+            let nm: str = fuzz_text(mut t)
+            u.entries.push(Entry { name: nm.clone(), is_dir: t.pick(2u64) == 0u64, is_link: t.pick(2u64) == 0u64 })
+        }
+        u.show_hidden = t.pick(2u64) == 0u64
+        u.filter = raw2
+        u.cursor = t.pick(20u64)
+        rebuild_view(mut u)
+        assert u.view.len() <= u.entries.len()
+        if u.view.len() == 0u64 {
+            assert u.cursor == 0u64
+            assert selected_entry(u) is .None
+            assert selected_path(u) == ""
+        } else {
+            assert u.cursor < u.view.len()
+            let _ = selected_path(u)
+        }
+    }
+}

@@ -1,0 +1,192 @@
+namespace bload
+
+pub struct Error {
+    pub message: str = "",
+}
+
+pub struct Parser {
+    text: str,
+    pos: u64 = 0,
+    pub ram: f64 = 0.0,
+}
+
+priv fn skip_ws(mut p: Parser) {
+    while p.pos < p.text.len() {
+        let b: u8 = p.text.byte(p.pos)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { p.pos += 1u64 } else { break }
+    }
+}
+
+priv fn peek(p: Parser) -> u8 {
+    if p.pos >= p.text.len() { 0u8 } else { p.text.byte(p.pos) }
+}
+
+priv fn match_byte(mut p: Parser, b: u8) -> bool {
+    skip_ws(mut p)
+    if peek(p) == b {
+        p.pos += 1u64
+        true
+    } else {
+        false
+    }
+}
+
+priv fn parse_primary(mut p: Parser) -> f64 fails { Error } {
+    skip_ws(mut p)
+    if match_byte(mut p, '(') {
+        let v: f64 = parse_add(mut p)?
+        if !match_byte(mut p, ')') { fail Error { message: "missing ')'" } }
+        return v
+    }
+    if p.pos >= p.text.len() { fail Error { message: "unexpected end of expression" } }
+    let b: u8 = p.text.byte(p.pos)
+    if (b >= 48u8 && b <= 57u8) || b == '.' {
+        let start: u64 = p.pos
+        while p.pos < p.text.len() {
+            let c: u8 = p.text.byte(p.pos)
+            if (c >= 48u8 && c <= 57u8) || c == '.' { p.pos += 1u64 } else { break }
+        }
+        let tok: str = p.text[start..p.pos]
+        let parsed: Option<f64> = try { .Some(std.num.parse_f64(tok)?) } catch {
+            std.Malformed { .. } => .None,
+        }
+        return match parsed {
+            .Some(v) => v,
+            .None => fail Error { message: "bad number: ${tok}" },
+        }
+    }
+    if (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || b == '_' {
+        let start: u64 = p.pos
+        while p.pos < p.text.len() {
+            let c: u8 = p.text.byte(p.pos)
+            if (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == '_' { p.pos += 1u64 } else { break }
+        }
+        let name: str = p.text[start..p.pos]
+        skip_ws(mut p)
+        if peek(p) == '(' {
+            p.pos += 1u64
+            let a: f64 = parse_add(mut p)?
+            let bval: f64 = a
+            let two: bool = false
+            if match_byte(mut p, ',') {
+                bval = parse_add(mut p)?
+                two = true
+            }
+            if !match_byte(mut p, ')') { fail Error { message: "missing ')' after ${name}" } }
+            if name == "min" {
+                if !two { return a }
+                if a < bval { return a } else { return bval }
+            } else if name == "max" {
+                if !two { return a }
+                if a > bval { return a } else { return bval }
+            } else if name == "abs" {
+                if a < 0.0 { return -a } else { return a }
+            } else if name == "floor" {
+                return floor_f64(a)
+            } else if name == "ceil" {
+                return ceil_f64(a)
+            } else if name == "round" {
+                return floor_f64(a + 0.5)
+            } else if name == "sqrt" {
+                if a < 0.0 { fail Error { message: "sqrt of negative" } }
+                return sqrt_f64(a)
+            }
+            fail Error { message: "unknown function ${name}" }
+        }
+        if name == "ram" { return p.ram }
+        if name == "e" { return 2.718281828459045 }
+        fail Error { message: "unknown variable ${name}" }
+    }
+    fail Error { message: "unexpected character in expression" }
+}
+
+fn floor_f64(x: f64) -> f64 {
+    let i: i64 = x.to_i64()
+    let f: f64 = i.to_f64()
+    if x < 0.0 && f != x { f - 1.0 } else { f }
+}
+
+fn ceil_f64(x: f64) -> f64 {
+    let i: i64 = x.to_i64()
+    let f: f64 = i.to_f64()
+    if x > 0.0 && f != x { f + 1.0 } else { f }
+}
+
+fn sqrt_f64(x: f64) -> f64 {
+    if x == 0.0 { return 0.0 }
+    let g: f64 = x / 2.0
+    if g <= 0.0 { g = 1.0 }
+    for _ in 0..64 {
+        g = 0.5 * (g + x / g)
+    }
+    g
+}
+
+priv fn parse_unary(mut p: Parser) -> f64 fails { Error } {
+    skip_ws(mut p)
+    if match_byte(mut p, '+') { return parse_unary(mut p)? }
+    if match_byte(mut p, '-') { return -parse_unary(mut p)? }
+    parse_primary(mut p)?
+}
+
+priv fn parse_power(mut p: Parser) -> f64 fails { Error } {
+    let base: f64 = parse_unary(mut p)?
+    skip_ws(mut p)
+    if match_byte(mut p, '^') {
+        let exp: f64 = parse_power(mut p)?
+        return std.f64.pow(base, exp)
+    }
+    base
+}
+
+priv fn parse_mul(mut p: Parser) -> f64 fails { Error } {
+    let v: f64 = parse_power(mut p)?
+    loop {
+        skip_ws(mut p)
+        let b: u8 = peek(p)
+        if b == '*' {
+            p.pos += 1u64
+            let r: f64 = parse_power(mut p)?
+            v = v * r
+        } else if b == '/' {
+            p.pos += 1u64
+            let r: f64 = parse_power(mut p)?
+            if r == 0.0 { fail Error { message: "division by zero" } }
+            v = v / r
+        } else if b == '%' {
+            p.pos += 1u64
+            let r: f64 = parse_power(mut p)?
+            if r == 0.0 { fail Error { message: "division by zero" } }
+            v = v - floor_f64(v / r) * r
+        } else {
+            break
+        }
+    }
+    v
+}
+
+priv fn parse_add(mut p: Parser) -> f64 fails { Error } {
+    let v: f64 = parse_mul(mut p)?
+    loop {
+        skip_ws(mut p)
+        let b: u8 = peek(p)
+        if b == '+' {
+            p.pos += 1u64
+            v = v + parse_mul(mut p)?
+        } else if b == '-' {
+            p.pos += 1u64
+            v = v - parse_mul(mut p)?
+        } else {
+            break
+        }
+    }
+    v
+}
+
+pub fn eval(text: str, ram: f64) -> f64 fails { Error } {
+    let p: Parser = Parser { text: text.clone(), pos: 0u64, ram }
+    let v: f64 = parse_add(mut p)?
+    skip_ws(mut p)
+    if p.pos != text.len() { fail Error { message: "trailing characters in expression" } }
+    v
+}

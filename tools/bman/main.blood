@@ -1,0 +1,361 @@
+namespace bman
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bman ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bman ${VERSION_TRIPLE} — man page reader
+
+usage: bman [options] [SECTION] NAME
+
+options:
+  -w, --where      print the page path instead of rendering it
+  -h, --help       show this help
+  -v, --version    show the version
+"
+
+fn last_dot(s: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == '.' { found = .Some(i) }
+        i += 1u64
+    }
+    found
+}
+
+pub struct Options {
+    pub where: bool = false,
+    pub help: bool = false,
+    pub version: bool = false,
+    pub section: str = "",
+    pub name: str = "",
+    pub error: Option<str> = .None,
+}
+
+pub fn looks_like_section(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > 6u64 { return false }
+    if s == "n" || s == "l" { return true }
+    let b0: u8 = s.byte(0u64)
+    if b0 < 48u8 || b0 > 57u8 { return false }
+    let i: u64 = 1u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 122u8)) { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0u64
+    let positional: Vec<str> = []
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-h" || a == "--help" {
+            o.help = true
+        } else if a == "-v" || a == "--version" {
+            o.version = true
+        } else if a == "-w" || a == "--where" {
+            o.where = true
+        } else if a.starts_with("-") && a.len() > 1u64 {
+            o.error = .Some("unknown option: ${a}")
+            break
+        } else {
+            positional.push(a.clone())
+        }
+        i += 1u64
+    }
+    if positional.len() >= 2u64 && looks_like_section(positional[0]) {
+        o.section = positional[0].clone()
+        o.name = positional[1].clone()
+    } else if positional.len() == 1u64 {
+        o.name = positional[0].clone()
+    } else if positional.len() > 2u64 || (positional.len() == 2u64 && !(o.section.len() > 0u64)) {
+        o.error = .Some("too many arguments")
+    }
+    o
+}
+
+pub fn default_sections() -> Vec<str> {
+    let out: Vec<str> = []
+    for s in ["1", "1p", "n", "l", "8", "3", "3p", "0", "0p", "2", "3type", "5", "4", "9", "6", "7"] { out.push(s.clone()) }
+    out
+}
+
+pub fn man_roots() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    match std.sys.Env.var("MANPATH") {
+        .Some(mp) => {
+            let clean: str = mp.trim().clone()
+            if clean.len() > 0u64 {
+                for part in clean.split(":") {
+                    if part.len() > 0u64 { out.push(part.clone()) }
+                }
+                if out.len() > 0u64 { return out }
+            }
+        },
+        .None => (),
+    }
+    out.push("/usr/local/share/man")
+    out.push("/usr/share/man")
+    out
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn find_page(roots: [str], sections: [str], name: str, wanted_section: str) -> Option<str> needs { std.sys.Fs } {
+    if name.len() == 0u64 || name.contains("/") { return .None }
+    for r in roots {
+        let secs: Vec<str> = if wanted_section.len() > 0u64 {
+            let v: Vec<str> = []
+            v.push(wanted_section.clone())
+            let last: u8 = wanted_section.byte(wanted_section.len() - 1u64)
+            if last >= 48u8 && last <= 57u8 { v.push("${wanted_section}p") }
+            v
+        } else {
+            let v: Vec<str> = []
+            for s in sections { v.push(s.clone()) }
+            v
+        }
+        for s in secs {
+            let base: str = std.path.join(r, "man${s}/${name}.${s}")
+            if path_exists("${base}.gz") { return .Some("${base}.gz") }
+            if path_exists("${base}.zst") { return .Some("${base}.zst") }
+            if path_exists(base) { return .Some(base) }
+        }
+    }
+    .None
+}
+
+fn decompress_zst(data: [u8]) -> Option<Vec<u8>> {
+    let res: Result<Vec<u8>, std.compress.zstd.Error> = try { .Ok(std.compress.zstd.decompress(data, 67_108_864u64)?) } catch { e => .Err(e) }
+    match res { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+pub fn read_page(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    if path.ends_with(".gz") {
+        let res: Result<Vec<u8>, std.compress.gzip.Error> = try { .Ok(std.compress.gzip.decompress(data.view_of(), 67_108_864u64)?) } catch { e => .Err(e) }
+        return match res { .Ok(v) => .Some(v), .Err(_) => .None }
+    }
+    if path.ends_with(".zst") { return decompress_zst(data.view_of()) }
+    .Some(data)
+}
+
+pub fn page_width() -> u64 needs { std.sys.Env } {
+    let w: Option<u64> = match std.sys.Env.var("MANWIDTH") {
+        .Some(s) => {
+            let t: str = s.trim()
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+            parsed
+        },
+        .None => .None,
+    }
+    match w {
+        .Some(v) if v >= 20u64 && v <= 1000u64 => v,
+        _ => 80u64,
+    }
+}
+
+pub fn strip_sgr(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    let n: u64 = bytes.len()
+    let i: u64 = 0u64
+    while i < n {
+        if bytes[i] == 27u8 && i + 1u64 < n && bytes[i + 1u64] == '[' {
+            let j: u64 = i + 2u64
+            let found: bool = false
+            while j < n {
+                let b: u8 = bytes[j]
+                if b >= 64u8 && b <= 126u8 {
+                    i = j + 1u64
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            if !found { i = n }
+        } else if bytes[i] == 27u8 && i + 1u64 < n && bytes[i + 1u64] == ']' {
+            let j: u64 = i + 2u64
+            let found: bool = false
+            while j < n {
+                if bytes[j] == 7u8 {
+                    i = j + 1u64
+                    found = true
+                    break
+                }
+                if bytes[j] == 27u8 && j + 1u64 < n && bytes[j + 1u64] == '\\' {
+                    i = j + 2u64
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            if !found { i = n }
+        } else {
+            out.push(bytes[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
+pub fn collapse_blank(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(bytes.len())
+    let newlines: u64 = 0u64
+    for b in bytes {
+        if b == 10u8 {
+            newlines += 1u64
+            if newlines <= 2u64 { out.push(b) }
+        } else {
+            newlines = 0u64
+            out.push(b)
+        }
+    }
+    out
+}
+
+fn has_tbl(roff: [u8]) -> bool {
+    if roff.len() >= 3u64 && roff[0] == '.' && roff[1] == 'T' && roff[2] == 'S' { return true }
+    let i: u64 = 0u64
+    while i + 3u64 < roff.len() {
+        if roff[i] == 10u8 && roff[i + 1u64] == '.' && roff[i + 2u64] == 'T' && roff[i + 3u64] == 'S' { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn spawn_capture(program: str, args: [str], input: [u8]) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try { .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { e => .Err(e) }
+    let child: std.sys.IoChild = match child_res { .Ok(c) => c, .Err(_) => return .None }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let errb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let io_res: Result<(), std.sys.IoError> = try {
+        child.write_all(input)?
+        child.close_stdin()
+        loop {
+            let n: u64 = child.read_stdout_some(mut out)?
+            if n == 0u64 { break }
+        }
+        loop {
+            let n: u64 = child.read_stderr_some(mut errb)?
+            if n == 0u64 { break }
+        }
+        .Ok(())
+    } catch {
+        e => .Err(e),
+    }
+    match io_res {
+        .Ok(()) => (),
+        .Err(_) => {
+            std.sys.IoChild.abort(move child)
+            return .None
+        },
+    }
+    let exit: Option<std.sys.Exit> = try { .Some(std.sys.IoChild.close_exit(move child)?) } catch { std.sys.IoError { .. } => .None }
+    match exit {
+        .Some(std.sys.Exit.Code { code }) if code == 0u8 => .Some(out.into_vec()),
+        _ => .None,
+    }
+}
+
+fn run_groff(roff: [u8], width: u64, tty: bool) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let source: Vec<u8> = if has_tbl(roff) {
+        match spawn_capture("tbl", [], roff) { .Some(v) => v, .None => roff.to_vec() }
+    } else {
+        roff.to_vec()
+    }
+    let ll: u64 = if width > 1u64 { width - 1u64 } else { 1u64 }
+    let args: Vec<str> = []
+    args.push("-Tutf8")
+    args.push("-Kutf8")
+    args.push("-mandoc")
+    args.push("-rLL=${ll}n")
+    args.push("-rLT=${ll}n")
+    let raw: Vec<u8> = spawn_capture("groff", args.view_of(), source.view_of())?
+    if tty { return .Some(raw) }
+    let stripped: Vec<u8> = strip_sgr(raw.view_of())
+    .Some(collapse_blank(stripped.view_of()))
+}
+
+fn write_stdout_bytes(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(bytes)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bman: ${msg}")
+        std.sys.Stdio.eprintln("try 'bman --help'")
+        return 2u8
+    }
+    if o.help { return write_stdout_bytes(HELP) }
+    if o.version { return write_stdout_bytes("${VERSION}\n") }
+    if o.name.len() == 0u64 {
+        std.sys.Stdio.eprintln("bman: missing page name")
+        return 2u8
+    }
+    let section: str = o.section.clone()
+    let name: str = o.name.clone()
+    if section.len() == 0u64 && name.contains(".") {
+        let dot: Option<u64> = last_dot(name)
+        if dot is .Some(pos) {
+            let suffix: str = name[pos + 1u64..name.len()].clone()
+            if looks_like_section(suffix) {
+                section = suffix
+                name = name[0..pos].clone()
+            }
+        }
+    }
+    let roots: Vec<str> = man_roots()
+    let sections: Vec<str> = default_sections()
+    let found: Option<str> = find_page(roots.view_of(), sections.view_of(), name, section)
+    let path: str = match found {
+        .Some(p) => p,
+        .None => {
+            if section.len() > 0u64 {
+                std.sys.Stdio.eprintln("bman: no manual entry for ${name} in section ${section}")
+            } else {
+                std.sys.Stdio.eprintln("bman: no manual entry for ${name}")
+            }
+            return 16u8
+        },
+    }
+    if o.where {
+        return write_stdout_bytes("${path}\n")
+    }
+    let roff: Vec<u8> = match read_page(path) {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("bman: cannot read ${path}")
+            return 1u8
+        },
+    }
+    let width: u64 = page_width()
+    let tty: bool = std.sys.Stdio.is_tty(1)
+    let rendered: Vec<u8> = match run_groff(roff.view_of(), width, tty) {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("bman: groff failed for ${path}")
+            return 1u8
+        },
+    }
+    write_stdout_bytes(rendered.view_of())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

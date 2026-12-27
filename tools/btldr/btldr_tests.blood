@@ -1,0 +1,72 @@
+namespace btldr
+
+test "page_name joins words with dashes" {
+    assert page_name(["tar"]) == "tar"
+    assert page_name(["git", "commit"]) == "git-commit"
+}
+
+test "render_placeholder chooses long and short option variants" {
+    assert render_placeholder("[-C|--directory]", false) is .Some("--directory")
+    assert render_placeholder("[-C|--directory]", true) is .Some("-C")
+    assert render_placeholder("[ls|list]", false) is .Some("list")
+    assert render_placeholder("[-pkw|--page-requisites --convert-links --wait]", false) is .Some("--page-requisites --convert-links --wait")
+    assert render_placeholder("[oO0](_)[oO0]", false) is .None
+    assert render_placeholder("path/to/file", false) is .None
+}
+
+test "render_command expands placeholders and keeps escaped braces" {
+    assert render_command("git commit {{[-m|--message]}} \"{{message}}\"", false) == "git commit --message \"message\""
+    assert render_command("playerctl metadata --format \"Now playing: \\{\\{artist\\}\\}\"", false) == "playerctl metadata --format \"Now playing: {{artist}}\""
+    assert render_command("exrex '{{[oO0](_)[oO0]}}'", false) == "exrex '[oO0](_)[oO0]'"
+}
+
+test "render_page formats title, descriptions, examples and commands" {
+    let raw: str = "# tar\n\n> Archiving utility.\n> More information: <https://example.test>.\n\n- Create an archive:\n\n`tar cf {{path/to/out.tar}} {{path/to/file}}`\n"
+    let want: str = "\n  Archiving utility.\n  More information: <https://example.test>.\n\n  Create an archive:\n\n      tar cf path/to/out.tar path/to/file\n\n"
+    assert render_page(raw, false) == want
+}
+
+test "parse_options handles flags, platform order and commands" {
+    let a: Options = parse_options(["-r", "git", "commit"])
+    assert a.error is .None && a.raw && a.command.len() == 2u64
+    let b: Options = parse_options(["--pages-dir", "/tmp/p", "-p", "windows", "-p", "common", "--render", "x.md"])
+    assert b.error is .None && b.pages_dir == "/tmp/p" && b.platforms.len() == 2u64 && b.render_file is .Some("x.md")
+    let c: Options = parse_options(["--short-options", "--color", "never", "tar"])
+    assert c.error is .None && c.short_options && c.command.len() == 1u64
+    assert parse_options(["--bogus"]).error is .Some(_)
+    assert parse_options(["--render"]).error is .Some(_)
+}
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012{}[]|\\-`#>\n\t /:_.+=%"
+    let n: u64 = t.pick(80u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven tldr rendering and options never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 21] = [
+        "-r", "--raw", "-f", "--render", "x.md", "--render=", "-p",
+        "--platform", "windows", "--platform=common", "--pages-dir", "/tmp",
+        "--pages-dir=", "--short-options", "--long-options", "--no-auto-update",
+        "--", "--bogus", "tar", "git", "",
+    ]
+    for _ in 0..8u64 {
+        let raw: str = fuzz_text(mut t)
+        let short: bool = t.pick(2u64) == 0u64
+        let _ = render_command(raw, short)
+        let page: str = render_page(raw, short)
+        assert page.len() > 0u64
+        let _ = render_placeholder(raw, short)
+        let n: u64 = t.pick(8u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            if t.pick(3u64) == 0u64 {
+                args.push(fuzz_text(mut t))
+            } else {
+                args.push(pool[t.pick(pool.len())].clone())
+            }
+        }
+        let _ = parse_options(args.view_of())
+    }
+}

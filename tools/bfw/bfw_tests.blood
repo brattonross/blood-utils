@@ -1,0 +1,70 @@
+namespace bfw
+
+test "compile and emit a basic ruleset" {
+    let text: str = "# sample\npolicy input drop\npolicy forward drop\npolicy output accept\nallow in iface lo\nallow in tcp from 192.168.1.0/24 to any port 22\nallow in udp port 53,5353\nallow out tcp to 1.1.1.1 port 443\n"
+    let c: Compiled = compile_text(text)?
+    let out: str = emit(c)
+    assert out.contains("table inet bfw {")
+    assert out.contains("type filter hook input priority 0; policy drop;")
+    assert out.contains("iifname \"lo\" accept")
+    assert out.contains("meta l4proto tcp ip saddr 192.168.1.0/24 tcp dport 22 accept")
+    assert out.contains("meta l4proto udp udp dport { 53, 5353 } accept")
+    assert out.contains("meta l4proto tcp ip daddr 1.1.1.1 tcp dport 443 accept")
+    assert out.contains("type filter hook output priority 0; policy accept;")
+    assert out.contains("chain forward {\n        type filter hook forward priority 0; policy drop;\n    }")
+}
+
+test "rejects malformed rules" {
+    let a: Result<Compiled, Error> = try { .Ok(compile_text("allow sideways\n")?) } catch { e => .Err(e) }
+    let b: Result<Compiled, Error> = try { .Ok(compile_text("allow in port 80\n")?) } catch { e => .Err(e) }
+    let c: Result<Compiled, Error> = try { .Ok(compile_text("allow in tcp port 99999\n")?) } catch { e => .Err(e) }
+    let d: Result<Compiled, Error> = try { .Ok(compile_text("policy bogus drop\n")?) } catch { e => .Err(e) }
+    let e: Result<Compiled, Error> = try { .Ok(compile_text("frobnicate x\n")?) } catch { e => .Err(e) }
+    assert a is .Err(_) && b is .Err(_) && c is .Err(_) && d is .Err(_) && e is .Err(_)
+}
+
+test "port and address helpers" {
+    assert valid_addr("any") && valid_addr("10.0.0.0/8") && valid_addr("2001:db8::1")
+    assert !valid_addr("bad addr") && !valid_addr("")
+    assert valid_port_list("80,443,1000-2000")
+    assert !valid_port_list("80,,443") && !valid_port_list("0") && !valid_port_list("2000-1000")
+    assert port_expr("80,443") == "{ 80, 443 }"
+    assert port_expr("1000-2000") == "1000 - 2000"
+}
+priv fn fuzz_line(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012 .,:/-_#=@[]\"'"
+    let n: u64 = t.pick(64u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven firewall rules never trap" (seed: u64, mut t: std.Tape) {
+    let fragments: [str; 12] = [
+        "policy input drop", "policy output accept", "policy forward accept",
+        "allow in iface lo", "allow in tcp from 10.0.0.0/8 to any port 22",
+        "allow out udp to 2001:db8::1 port 53,443,1000-2000",
+        "allow in icmp", "allow in", "allow out tcp port 0-65535",
+        "allow in iface", "allow tcp from bad to any", "allow out tcp from any to any port 80,80",
+    ]
+    for _ in 0..10u64 {
+        let n: u64 = 1u64 + t.pick(4u64)
+        let text: str = ""
+        for _ in 0..n {
+            if t.pick(2u64) == 0u64 {
+                text.push(fragments[t.pick(fragments.len())])
+            } else {
+                text.push(fuzz_line(mut t))
+            }
+            text.push("\n")
+        }
+        let res: Result<Compiled, Error> = try { .Ok(compile_text(text)?) } catch { e => .Err(e) }
+        if res is .Ok(c) {
+            let out: str = emit(c)
+            assert out.starts_with("table inet bfw {")
+            assert out.ends_with("}\n")
+        } else {
+            assert res is .Err(_)
+        }
+    }
+}

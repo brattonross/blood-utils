@@ -1,0 +1,5 @@
+Package {
+    name: "bsmart"
+    version: "0.1.0"
+    entry: "bsmart.main"
+}

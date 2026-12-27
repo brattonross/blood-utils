@@ -1,0 +1,590 @@
+namespace bfm
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bfm ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bfm ${VERSION_TRIPLE} — terminal file manager
+
+usage: bfm [options] [PATH]
+
+options:
+      --hidden         show hidden entries
+  -h, --help           show this help
+  -v, --version        show the version
+
+keys:
+  j/k or Up/Down move     Enter or l open directory / file
+  h/Backspace/Left parent  g/G first/last      PgUp/PgDn page
+  / filter                . toggle hidden      r reload
+  o open with xdg-open    q quit
+"
+
+pub struct Entry {
+    pub name: str = "",
+    pub is_dir: bool = false,
+    pub is_link: bool = false,
+}
+
+pub struct Ui {
+    pub cwd: str = ".",
+    pub entries: Vec<Entry> = [],
+    pub view: Vec<u64> = [],
+    pub cursor: u64 = 0,
+    pub show_hidden: bool = false,
+    pub filter: str = "",
+    pub filtering: bool = false,
+    pub preview: Vec<str> = [],
+    pub width: u64 = 100,
+    pub height: u64 = 30,
+    pub status: str = "",
+}
+
+@derive(Copy, Eq)
+pub enum Action {
+    None,
+    Quit,
+    Open,
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b >= 65u8 && b <= 90u8 { out.push_byte(b + 32u8) } else { out.push_byte(b) }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    let h: str = lower_ascii(hay)
+    let n: str = lower_ascii(needle)
+    return body_contains(h, n)
+}
+
+fn body_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let eq: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { eq = false; break }
+            j += 1u64
+        }
+        if eq { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn entry_order(a: Entry, b: Entry) -> std.Ordering {
+    if a.is_dir != b.is_dir {
+        if a.is_dir { return std.Ordering.Less } else { return std.Ordering.Greater }
+    }
+    let an: str = lower_ascii(a.name)
+    let bn: str = lower_ascii(b.name)
+    an.cmp(bn)
+}
+
+pub fn rebuild_view(mut u: Ui) {
+    u.view.clear()
+    let idx: u64 = 0u64
+    while idx < u.entries.len() {
+        let name: str = u.entries[idx].name
+        let hidden: bool = name.starts_with(".")
+        let keep: bool = (u.show_hidden || !hidden) && contains_ci(name, u.filter)
+        if keep { u.view.push(idx) }
+        idx += 1u64
+    }
+    if u.view.len() == 0u64 {
+        u.cursor = 0u64
+    } else if u.cursor >= u.view.len() {
+        u.cursor = u.view.len() - 1u64
+    }
+}
+
+pub fn selected_entry(u: Ui) -> Option<Entry> {
+    if u.view.len() == 0u64 || u.cursor >= u.view.len() { return .None }
+    let idx: u64 = u.view[u.cursor]
+    let e: Entry = u.entries[idx]
+    .Some(Entry { name: e.name.clone(), is_dir: e.is_dir, is_link: e.is_link })
+}
+
+pub fn selected_path(u: Ui) -> str {
+    match selected_entry(u) {
+        .Some(e) => std.path.join(u.cwd, e.name),
+        .None => "",
+    }
+}
+
+fn sanitize_lines(text: str, limit: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(64u64)
+    let n: u64 = 0u64
+    for line in text.lines() {
+        if n >= limit { break }
+        let cleaned: str = if terminal.has_term_hazard(line) { terminal.sanitize(line) } else { line.clone() }
+        let expanded: str = cleaned.replace("\t", "    ")
+        out.push(expanded)
+        n += 1u64
+    }
+    out
+}
+
+pub fn refresh_preview(mut u: Ui) needs { std.sys.Fs } {
+    u.preview.clear()
+    let sel: Option<Entry> = selected_entry(u)
+    let e: Entry = match sel {
+        .Some(v) => v,
+        .None => return,
+    }
+    if e.is_dir {
+        u.preview.push("[directory]")
+        return
+    }
+    let path: str = std.path.join(u.cwd, e.name)
+    let data_res: Result<std.bytes.Bytes, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.read_regular_bounded(path, 65_536u64)?)
+    } catch {
+        e => .Err(e),
+    }
+    let data: std.bytes.Bytes = match data_res {
+        .Ok(v) => v,
+        .Err(_) => {
+            u.preview.push("[unreadable]")
+            return
+        },
+    }
+    let bytes: [u8] = data.view_of()
+    let binary: bool = false
+    let i: u64 = 0u64
+    while i < bytes.len() && i < 4096u64 {
+        if bytes[i] == 0u8 { binary = true; break }
+        i += 1u64
+    }
+    if binary {
+        u.preview.push("[binary file]")
+        return
+    }
+    let text: str = std.text.from_utf8_lossy(bytes)
+    u.preview = sanitize_lines(text, 500u64)
+}
+
+pub fn load_dir(mut u: Ui, path: str) needs { std.sys.Fs } {
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.list(path)?)
+    } catch {
+        e => .Err(e),
+    }
+    let entries: Vec<std.sys.DirEntry> = match listed {
+        .Ok(v) => v,
+        .Err(_) => {
+            u.status = "cannot read ${path}"
+            return
+        },
+    }
+    let next: Vec<Entry> = Vec.with_capacity(entries.len())
+    for de in entries {
+        if de.name == "." || de.name == ".." { continue }
+        let is_dir: bool = de.kind is std.sys.FileKind.Dir
+        let is_link: bool = de.kind is std.sys.FileKind.Symlink
+        next.push(Entry { name: de.name.clone(), is_dir, is_link })
+    }
+    next.sort_by(|a: Entry, b: Entry| -> std.Ordering { entry_order(a, b) })
+    u.cwd = path.clone()
+    u.entries = move next
+    u.cursor = 0u64
+    rebuild_view(mut u)
+    refresh_preview(mut u)
+}
+
+pub fn ui_new(path: str, show_hidden: bool, width: u64, height: u64) -> Ui needs { std.sys.Fs } {
+    let u: Ui = Ui { cwd: path.clone(), show_hidden, width, height }
+    load_dir(mut u, if path.len() == 0u64 { "." } else { path })
+    u
+}
+
+pub fn ui_resize(mut u: Ui, cols: u64, rows: u64) {
+    u.width = cols
+    u.height = rows
+}
+
+fn move_cursor(mut u: Ui, delta: i64) needs { std.sys.Fs } {
+    if u.view.len() == 0u64 { return }
+    let cur: i64 = u.cursor.to_i64()
+    let next: i64 = cur + delta
+    if next < 0i64 { next = 0i64 }
+    let last: i64 = (u.view.len() - 1u64).to_i64()
+    if next > last { next = last }
+    if next.to_u64() != u.cursor {
+        u.cursor = next.to_u64()
+        refresh_preview(mut u)
+    }
+}
+
+fn enter_selected(mut u: Ui) needs { std.sys.Fs } {
+    let sel: Option<Entry> = selected_entry(u)
+    match sel {
+        .Some(e) => {
+            if e.is_dir {
+                load_dir(mut u, std.path.join(u.cwd, e.name))
+            }
+        },
+        .None => (),
+    }
+}
+
+fn go_parent(mut u: Ui) needs { std.sys.Fs } {
+    let parent: str = std.path.parent(u.cwd) ?? u.cwd.clone()
+    if parent != u.cwd {
+        load_dir(mut u, parent)
+    }
+}
+
+fn filter_key(mut u: Ui, code: u32, mods: u8) needs { std.sys.Fs } {
+    if code == terminal.KEY_ESCAPE {
+        u.filter = ""
+        u.filtering = false
+        rebuild_view(mut u)
+        refresh_preview(mut u)
+    } else if code == terminal.KEY_ENTER {
+        u.filtering = false
+    } else if (mods & terminal.MOD_CTRL) != 0 && (code == 'u' || code == 21) {
+        u.filter = ""
+        rebuild_view(mut u)
+        refresh_preview(mut u)
+    } else if code == terminal.KEY_BACKSPACE || code == 127 {
+        let f: str = u.filter.clone()
+        let cut: u64 = loop (i: u64 = f.len()) {
+            if i == 0u64 { break 0u64 }
+            if f.is_char_boundary(i - 1u64) { break i - 1u64 }
+            continue(i - 1u64)
+        }
+        u.filter = f[0..cut].clone()
+        rebuild_view(mut u)
+        refresh_preview(mut u)
+    } else if code >= 0x20u32 && code != 0x7Fu32 && code < 0x110000u32
+        && (code < 0xD800u32 || code > 0xDFFFu32)
+        && (code < 0xE000u32 || code > 0xF8FFu32) {
+        let f: str = u.filter.clone()
+        f.push_char(std.text.Char(code))
+        u.filter = f
+        rebuild_view(mut u)
+        refresh_preview(mut u)
+    }
+}
+
+pub fn ui_on_event(mut u: Ui, ev: terminal.Event) -> Action needs { std.sys.Fs } {
+    if ev is terminal.Event.Background { .. } { return Action.None }
+    let code: u32 = match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return Action.None }
+            if (mods & terminal.MOD_CTRL) != 0 && (code == 'c' || code == 3) { return Action.Quit }
+            if u.filtering {
+                filter_key(mut u, code, mods)
+                return Action.None
+            }
+            code
+        },
+        _ => return Action.None,
+    }
+    let mods: u8 = match ev {
+        terminal.Event.Key { mods, .. } => mods,
+        _ => 0u8,
+    }
+    if code == 'q' { return Action.Quit }
+    if code == terminal.KEY_ESCAPE {
+        if u.filter.len() > 0u64 {
+            u.filter = ""
+            rebuild_view(mut u)
+            refresh_preview(mut u)
+        }
+        u.status = ""
+        return Action.None
+    }
+    if code == 'j' || code == terminal.KEY_DOWN {
+        move_cursor(mut u, 1i64)
+    } else if code == 'k' || code == terminal.KEY_UP {
+        move_cursor(mut u, -1i64)
+    } else if code == terminal.KEY_PAGE_DOWN || (code == 'd' && (mods & terminal.MOD_CTRL) != 0) {
+        move_cursor(mut u, 10i64)
+    } else if code == terminal.KEY_PAGE_UP || (code == 'u' && (mods & terminal.MOD_CTRL) != 0) {
+        move_cursor(mut u, -10i64)
+    } else if code == 'g' || code == terminal.KEY_HOME {
+        u.cursor = 0u64
+        refresh_preview(mut u)
+    } else if code == 'G' || code == terminal.KEY_END {
+        if u.view.len() > 0u64 { u.cursor = u.view.len() - 1u64 }
+        refresh_preview(mut u)
+    } else if code == terminal.KEY_ENTER || code == 'l' || code == terminal.KEY_RIGHT {
+        match selected_entry(u) {
+            .Some(e) => {
+                if e.is_dir { enter_selected(mut u) } else { return Action.Open }
+            },
+            .None => (),
+        }
+    } else if code == 'h' || code == terminal.KEY_BACKSPACE || code == 127 || code == terminal.KEY_LEFT {
+        go_parent(mut u)
+    } else if code == '/' {
+        u.filtering = true
+        u.filter = ""
+        u.status = ""
+    } else if code == '.' {
+        u.show_hidden = !u.show_hidden
+        rebuild_view(mut u)
+        refresh_preview(mut u)
+    } else if code == 'r' {
+        let p: str = u.cwd.clone()
+        load_dir(mut u, p)
+    } else if code == 'o' {
+        if selected_entry(u) is .Some(e) {
+            if !e.is_dir { return Action.Open }
+        }
+    }
+    return Action.None
+}
+
+pub fn spawn_open(path: str) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd, path)
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Null,
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Null,
+            own_group: false,
+            reset_sigpipe: true,
+        })?)
+    } catch {
+        e => .Err(e),
+    }
+    let child: std.sys.IoChild = match child_res {
+        .Ok(c) => c,
+        .Err(_) => return false,
+    }
+    let ch: std.sys.IoChild = child
+    let waited: Option<std.sys.Exit> = try {
+        std.sys.IoChild.wait_within(mut ch, 250_000_000u64)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let _ = waited
+    std.sys.IoChild.abort(move ch)
+    true
+}
+
+@derive(Copy)
+priv struct Palette {
+    text: terminal.Color,
+    muted: terminal.Color,
+    dir: terminal.Color,
+    link: terminal.Color,
+    accent: terminal.Color,
+    sel_bg: terminal.Color,
+    err: terminal.Color,
+}
+
+priv fn palette() -> Palette {
+    Palette {
+        text: terminal.hex_color(0xD1D5DB),
+        muted: terminal.hex_color(0x6B7280),
+        dir: terminal.hex_color(0x60A5FA),
+        link: terminal.hex_color(0x34D399),
+        accent: terminal.hex_color(0xFBBF24),
+        sel_bg: terminal.hex_color(0x1F2937),
+        err: terminal.hex_color(0xF87171),
+    }
+}
+
+priv fn put(mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, style: terminal.Style) -> u64 {
+    terminal.put_str_clipped(mut g, x, y, w, s, style)
+}
+
+pub fn paint(mut g: terminal.Grid, u: Ui) {
+    let p: Palette = palette()
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    if w < 10u64 || h < 3u64 { return }
+    let plain: terminal.Style = terminal.Style { fg: p.text, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
+    let dim: terminal.Style = terminal.Style { fg: p.muted, bg: terminal.Color.Default, attr: terminal.ATTR_DIM }
+    let dir_st: terminal.Style = terminal.Style { fg: p.dir, bg: terminal.Color.Default, attr: terminal.ATTR_BOLD }
+    let link_st: terminal.Style = terminal.Style { fg: p.link, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
+    let sel_st: terminal.Style = terminal.Style { fg: p.text, bg: p.sel_bg, attr: terminal.ATTR_BOLD }
+    let hdr_st: terminal.Style = terminal.Style { fg: p.accent, bg: terminal.Color.Default, attr: terminal.ATTR_BOLD }
+    let err_st: terminal.Style = terminal.Style { fg: p.err, bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
+    let filter_txt: str = if u.filter.len() > 0u64 { "  /${u.filter}" } else { "" }
+    let head: str = " bfm  ${u.cwd}${filter_txt}"
+    let _ = put(mut g, 0u64, 0u64, w, head, hdr_st)
+    let split: bool = w >= 56u64
+    let left_w: u64 = if split { (w - 3u64) / 2u64 } else { w }
+    let list_h: u64 = h - 2u64
+    let top: u64 = if u.cursor >= list_h { u.cursor - list_h + 1u64 } else { 0u64 }
+    let rows: u64 = if u.view.len() > top { u.view.len() - top } else { 0u64 }
+    let show_rows: u64 = if rows > list_h { list_h } else { rows }
+    let r: u64 = 0u64
+    while r < show_rows {
+        let vi: u64 = top + r
+        let ei: u64 = u.view[vi]
+        let e: Entry = u.entries[ei]
+        let y: u64 = 1u64 + r
+        let suffix: str = if e.is_dir { "/" } else { "" }
+        let icon: str = if e.is_dir { "▸ " } else if e.is_link { "→ " } else { "  " }
+        let name: str = "${icon}${e.name}${suffix}"
+        let st: terminal.Style = if vi == u.cursor { sel_st } else if e.is_dir { dir_st } else if e.is_link { link_st } else { plain }
+        if vi == u.cursor {
+            let c: u64 = 0u64
+            while c < left_w {
+                terminal.put_char(mut g, c, y, std.text.Char(32u32), sel_st)
+                c += 1u64
+            }
+        }
+        let _ = put(mut g, 0u64, y, left_w, name, st)
+        r += 1u64
+    }
+    if split {
+        let x: u64 = left_w + 1u64
+        let y: u64 = 1u64
+        while y < h - 1u64 {
+            terminal.put_char(mut g, x, y, std.text.Char(0x2502u32), dim)
+            y += 1u64
+        }
+        let pv_x: u64 = x + 2u64
+        let pv_w: u64 = if w > pv_x { w - pv_x } else { 0u64 }
+        let pv_h: u64 = h - 3u64
+        let pi: u64 = 0u64
+        let max_lines: u64 = if u.preview.len() > pv_h { pv_h } else { u.preview.len() }
+        while pi < max_lines && pv_w > 0u64 {
+            let line: str = u.preview[pi]
+            let _ = put(mut g, pv_x, 1u64 + pi, pv_w, line, plain)
+            pi += 1u64
+        }
+    }
+    let fy: u64 = h - 1u64
+    if u.filtering {
+        let _ = put(mut g, 0u64, fy, w, " / ${u.filter}█", hdr_st)
+    } else if u.status.len() > 0u64 {
+        let _ = put(mut g, 0u64, fy, w, " ${u.status}", err_st)
+    } else {
+        let _ = put(mut g, 0u64, fy, w, " j/k move  Enter open  h parent  o xdg-open  . hidden  r reload  / filter  q quit", dim)
+    }
+}
+
+priv fn render_ui(mut rt: tui.Runtime<u8>, u: Ui, now_ns: u64) -> u64 {
+    rt.render_with_canvas(now_ns, |mut v| {
+        v.col(.fill()) { v =>
+            v.canvas("bfm")
+        }
+    }, |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () {
+        terminal.clear(mut g)
+        paint(mut g, u)
+    })
+}
+
+pub fn tui_config() -> tui.RunConfig {
+    tui.RunConfig { alt_screen: true, mouse: false, kitty: true, probes: true }
+}
+
+priv fn run_tui(mut u: Ui) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let cfg: tui.RunConfig = tui_config()
+    let host: terminal.Host = tui.open_host(cfg)
+    if !host.is_tty() {
+        let _ = terminal.Host.close(move host)
+        std.sys.Stdio.eprintln("bfm: the interactive view needs a terminal")
+        return 2u8
+    }
+    let ws: terminal.Winsize = host.size()
+    let caps: terminal.Caps = terminal.caps_from_env()
+    let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, caps, cfg)
+    rt.note_host_size(ws)
+    ui_resize(mut u, rt.cols.to_u64(), rt.rows.to_u64())
+    let buf: [u8; 256] = [0u8; 256]
+    let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(32)
+    let dirty: bool = true
+    let quit: bool = false
+    while !quit && host.is_tty() {
+        if rt.modes.want != 0u8 {
+            if !host.apply(mut rt.modes) { break }
+        }
+        if dirty {
+            let _ = render_ui(mut rt, u, host.now())
+            if !rt.flush(mut host) { break }
+            dirty = false
+        }
+        let deadline: u64 = std.u64.saturating_add(host.now(), 1_000_000_000u64)
+        let kd: u64 = rt.keys.deadline
+        let wait: u64 = if kd != 0u64 && kd < deadline { kd } else { deadline }
+        host.sync_input_deadline(kd)
+        let got: i64 = host.read(wait, mut buf)
+        if got < 0i64 { break }
+        if got == 0i64 { continue }
+        let is_report: bool = host.last_read_was_report()
+        let slice: [u8] = buf[0..got.to_u64()]
+        events.clear()
+        rt.step_host_bytes(slice, is_report, host.now(), mut events)
+        for i in 0..events.len() {
+            let ev: terminal.Event = events[i]
+            let _ = rt.route_event(ev)
+            if rt.is_dirty() { dirty = true }
+            if ev is terminal.Event.Resize { .. } {
+                ui_resize(mut u, rt.cols.to_u64(), rt.rows.to_u64())
+                dirty = true
+                continue
+            }
+            let act: Action = ui_on_event(mut u, ev)
+            if act is .Quit { quit = true; break }
+            if act is .Open {
+                let path: str = selected_path(u)
+                if path.len() > 0u64 {
+                    if spawn_open(path) {
+                        u.status = "opened ${path}"
+                    } else {
+                        u.status = "could not open ${path}"
+                    }
+                    dirty = true
+                }
+            } else if ev is terminal.Event.Key { .. } || ev is terminal.Event.Background { .. } {
+                dirty = true
+            }
+        }
+    }
+    terminal.Host.close(move host).to_u8()
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemEnv,
+        terminal.HostSys, std.os.Libc, std.os.ExitCleanup,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let words: Vec<str> = std.os.args()
+        let path: str = "."
+        let show_hidden: bool = false
+        let help: bool = false
+        let version: bool = false
+        let error: Option<str> = .None
+        for a in words {
+            if a == "-h" || a == "--help" { help = true }
+            else if a == "-v" || a == "--version" { version = true }
+            else if a == "--hidden" { show_hidden = true }
+            else if a.starts_with("-") && error is .None { error = .Some("unknown option: ${a}") }
+            else if a != "." { path = a.clone() }
+        }
+        if error is .Some(msg) {
+            std.sys.Stdio.eprintln("bfm: ${msg}")
+            return 2u8
+        }
+        if help {
+            return try { std.sys.Stdio.write_out(HELP)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+        }
+        if version {
+            return try { std.sys.Stdio.write_out("${VERSION}\n")?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+        }
+        let u: Ui = ui_new(path, show_hidden, 100u64, 30u64)
+        run_tui(mut u)
+    }
+}

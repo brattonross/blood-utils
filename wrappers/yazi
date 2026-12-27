@@ -1,0 +1,10 @@
+#!/bin/sh
+self=$0
+case $self in
+    */*) here=${self%/*} ;;
+    *) here=$HOME/.local/bin ;;
+esac
+if [ "$#" -le 1 ] && { [ "$#" -eq 0 ] || [ "${1#-}" = "$1" ]; }; then
+    exec "$here/bfm" "$@"
+fi
+exec /usr/bin/yazi "$@"

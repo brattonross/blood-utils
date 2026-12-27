@@ -61,3 +61,36 @@ test "translate rejects unsupported expressions and missing values" {
     let bad_H: bool = try { let _ = translate(words(["-H", "."]))?; false } catch { Fault.Usage { .. } => true }
     assert bad_H
 }
+priv fn fuzz_word(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012-/*.,!?_=:+[]"
+    let n: u64 = t.pick(12u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven find expressions never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 22] = [
+        "-name", "-iname", "-path", "-wholename", "-type", "f", "d", "l",
+        "f,d", "q", "-maxdepth", "3", "-mindepth", "-print", "-print0",
+        "-not", "!", "-L", "-H", "--", "src", "*.blood",
+    ]
+    let checked: u64 = 0u64
+    for _ in 0..8u64 {
+        let n: u64 = t.pick(12u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            if t.pick(3u64) == 0u64 {
+                args.push(fuzz_word(mut t))
+            } else {
+                args.push(pool[t.pick(pool.len())].clone())
+            }
+        }
+        let res: Option<Vec<str>> = try { .Some(translate(args.view_of())?) } catch { Fault.Usage { .. } => .None }
+        if res is .Some(out) {
+            assert out.len() > 0u64
+        }
+        checked += 1u64
+    }
+    assert checked == 8u64
+}

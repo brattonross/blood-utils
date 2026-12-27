@@ -5,7 +5,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/blood-utils-smoke.XXXXXX")
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 OUTDIR="$WORK" ./build.sh >/dev/null
-TOOLS="barchive bdirenv beza bfetch findcompat grepcompat tf"
+TOOLS="barchive bdirenv bdmi beza bfetch bfm bfw bget bload bman bpac bsmart btimer btldr btorrent bview findcompat grepcompat bcd"
 failed=0
 for tool in $TOOLS; do
     for flag in --help --version; do

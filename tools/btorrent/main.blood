@@ -1,0 +1,181 @@
+namespace btorrent
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "btorrent ${VERSION_TRIPLE}"
+
+pub const HELP: str = "btorrent ${VERSION_TRIPLE} — BitTorrent torrent inspector and piece verifier
+
+usage: btorrent info FILE.torrent
+       btorrent verify FILE.torrent DATA_FILE
+
+info options:
+  prints announce URL, name, length, piece length, piece count and infohash
+verify options:
+  verifies every piece SHA-1 against the data file
+
+  -h, --help       show this help
+  -v, --version    show the version
+"
+
+pub struct Torrent {
+    pub announce: str = "",
+    pub name: str = "",
+    pub length: u64 = 0u64,
+    pub piece_length: u64 = 0u64,
+    pub pieces: Vec<u8> = [],
+    pub info_hash: [u8; 20] = [0u8; 20],
+    pub info_hex: str = "",
+}
+
+fn hex_digit(v: u8) -> u8 {
+    let hex: str = "0123456789abcdef"
+    let i: u64 = (v & 15u8).to_u64()
+    hex.byte(i)
+}
+
+pub fn hex(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for b in bytes {
+        out.push_byte(hex_digit(b >> 4u8))
+        out.push_byte(hex_digit(b))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_torrent(data: [u8]) -> Torrent fails { Error } {
+    let root: Value = parse(data)?
+    let top: Vec<(Vec<u8>, Value)> = match root {
+        Value.Dict(entries) => entries,
+        _ => fail Error { message: "torrent root is not a dictionary" },
+    }
+    let announce: str = ""
+    let info: Option<Value> = .None
+    while top.len() > 0u64 {
+        let popped: Option<(Vec<u8>, Value)> = try { .Some(top.pop()?) } catch { std.NotFound { .. } => .None }
+        let pair: (Vec<u8>, Value) = match popped { .Some(v) => v, .None => fail Error { message: "bad dict" } }
+        if pair.0.len() == 8u64 && std.bytes.eq(pair.0.view_of(), std.bytes.of_str("announce").view_of()) {
+            match pair.1 { Value.Bytes(b) => announce = std.text.from_utf8_lossy(b.view_of()), _ => () }
+        } else if pair.0.len() == 4u64 && std.bytes.eq(pair.0.view_of(), std.bytes.of_str("info").view_of()) {
+            info = .Some(pair.1)
+        }
+    }
+    let info_val: Value = match info {
+        .Some(v) => v,
+        .None => fail Error { message: "torrent has no info dictionary" },
+    }
+    let info_bytes: Vec<u8> = encode(info_val)
+    let hash: [u8; 20] = std.crypto.sha1(info_bytes.view_of())
+    let entries: Vec<(Vec<u8>, Value)> = match info_val {
+        Value.Dict(e) => e,
+        _ => fail Error { message: "torrent info is not a dictionary" },
+    }
+    let t: Torrent = Torrent { announce, info_hash: hash, info_hex: hex(hash) }
+    while entries.len() > 0u64 {
+        let popped: Option<(Vec<u8>, Value)> = try { .Some(entries.pop()?) } catch { std.NotFound { .. } => .None }
+        let pair: (Vec<u8>, Value) = match popped { .Some(v) => v, .None => fail Error { message: "bad info dict" } }
+        let key: [u8] = pair.0.view_of()
+        if std.bytes.eq(key, std.bytes.of_str("name").view_of()) {
+            match pair.1 { Value.Bytes(b) => t.name = std.text.from_utf8_lossy(b.view_of()), _ => fail Error { message: "bad name" } }
+        } else if std.bytes.eq(key, std.bytes.of_str("piece length").view_of()) {
+            match pair.1 { Value.Int(n) => if n > 0i64 { t.piece_length = n.to_u64() } else { fail Error { message: "bad piece length" } }, _ => fail Error { message: "bad piece length" } }
+        } else if std.bytes.eq(key, std.bytes.of_str("length").view_of()) {
+            match pair.1 { Value.Int(n) => if n >= 0i64 { t.length = n.to_u64() } else { fail Error { message: "bad length" } }, _ => fail Error { message: "bad length" } }
+        } else if std.bytes.eq(key, std.bytes.of_str("pieces").view_of()) {
+            match pair.1 { Value.Bytes(b) => t.pieces = b, _ => fail Error { message: "bad pieces" } }
+        } else if std.bytes.eq(key, std.bytes.of_str("files").view_of()) {
+            fail Error { message: "multi-file torrents are not supported yet" }
+        }
+    }
+    if t.piece_length == 0u64 || t.pieces.len() == 0u64 || t.pieces.len() % 20u64 != 0u64 {
+        fail Error { message: "invalid piece metadata" }
+    }
+    t
+}
+
+pub fn verify_data(t: Torrent, data: [u8]) -> (u64, u64, u64) {
+    let expected_pieces: u64 = t.pieces.len() / 20u64
+    if data.len() != t.length {
+        return (0u64, expected_pieces, 1u64)
+    }
+    let failed: u64 = 0u64
+    let idx: u64 = 0u64
+    while idx < expected_pieces {
+        let start: u64 = idx * t.piece_length
+        let end: u64 = if start + t.piece_length > data.len() { data.len() } else { start + t.piece_length }
+        let digest: [u8; 20] = std.crypto.sha1(data[start..end])
+        let off: u64 = idx * 20u64
+        let eq: bool = std.bytes.eq(digest, t.pieces[off..off + 20u64])
+        if !eq { failed += 1u64 }
+        idx += 1u64
+    }
+    (0u64, expected_pieces, failed)
+}
+
+fn read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if words.len() == 0u64 {
+        std.sys.Stdio.eprintln("btorrent: missing command")
+        return 2u8
+    }
+    let cmd: str = words[0]
+    if cmd == "-h" || cmd == "--help" { return write_stdout(HELP) }
+    if cmd == "-v" || cmd == "--version" { return write_stdout("${VERSION}\n") }
+    if (cmd == "info" && words.len() != 2u64) || (cmd == "verify" && words.len() != 3u64) {
+        std.sys.Stdio.eprintln("btorrent: wrong number of arguments")
+        return 2u8
+    }
+    if cmd != "info" && cmd != "verify" {
+        std.sys.Stdio.eprintln("btorrent: unknown command: ${cmd}")
+        return 2u8
+    }
+    let raw: Vec<u8> = match read_bytes(words[1]) {
+        .Some(v) => v,
+        .None => { std.sys.Stdio.eprintln("btorrent: cannot read ${words[1]}"); return 1u8 },
+    }
+    let parsed: Result<Torrent, Error> = try { .Ok(parse_torrent(raw.view_of())?) } catch { e => .Err(e) }
+    let t: Torrent = match parsed {
+        .Ok(v) => v,
+        .Err(e) => { std.sys.Stdio.eprintln("btorrent: ${e.message}"); return 1u8 },
+    }
+    if cmd == "info" {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+        out.push_str("name: ${t.name}\n")
+        out.push_str("infohash: ${t.info_hex}\n")
+        out.push_str("announce: ${t.announce}\n")
+        out.push_str("length: ${t.length}\n")
+        out.push_str("piece length: ${t.piece_length}\n")
+        out.push_str("pieces: ${t.pieces.len() / 20u64}\n")
+        return write_stdout(std.text.from_utf8_lossy(out.view_of()))
+    }
+    let data: Vec<u8> = match read_bytes(words[2]) {
+        .Some(v) => v,
+        .None => { std.sys.Stdio.eprintln("btorrent: cannot read ${words[2]}"); return 1u8 },
+    }
+    let res: (u64, u64, u64) = verify_data(t, data.view_of())
+    let total: u64 = res.1
+    let failed: u64 = res.2
+    if failed == 0u64 && data.len() == t.length {
+        std.sys.Stdio.eprintln("btorrent: ok, ${total} pieces verified")
+        0u8
+    } else if data.len() != t.length {
+        std.sys.Stdio.eprintln("btorrent: length mismatch (got ${data.len()}, want ${t.length})")
+        1u8
+    } else {
+        std.sys.Stdio.eprintln("btorrent: ${failed} of ${total} pieces failed verification")
+        1u8
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

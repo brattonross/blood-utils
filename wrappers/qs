@@ -1,0 +1,8 @@
+#!/bin/sh
+if [ "$1" = "ipc" ] && [ "$2" = "call" ]; then
+    shift 2
+    if "$HOME/.local/bin/bshell" ipc call "$@"; then
+        exit 0
+    fi
+fi
+exec /usr/bin/qs "$@"

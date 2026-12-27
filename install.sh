@@ -7,6 +7,10 @@ cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT INT TERM
 OUTDIR="$tmp" ./build.sh
 mkdir -p "$BINDIR"
-for name in barchive bdirenv beza bfetch findcompat grepcompat tf; do
+for name in barchive bdirenv bdmi beza bfetch bfm bfw bget bload bman bpac bsmart btimer btldr btorrent bview findcompat grepcompat bcd; do
     install -m 0755 "$tmp/$name" "$BINDIR/$name"
+done
+for wrapper in wrappers/*; do
+    base=${wrapper##*/}
+    install -m 0755 "$wrapper" "$BINDIR/$base"
 done

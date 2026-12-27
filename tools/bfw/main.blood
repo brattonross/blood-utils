@@ -1,0 +1,344 @@
+namespace bfw
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bfw ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bfw ${VERSION_TRIPLE} — compile simple firewall rules to nftables
+
+usage: bfw [options] RULES_FILE
+
+options:
+      --check      validate the generated ruleset with nftables (unprivileged)
+  -h, --help       show this help
+  -v, --version    show the version
+
+rule syntax:
+  policy input drop|accept
+  policy forward drop|accept
+  policy output drop|accept
+  allow in iface NAME
+  allow out iface NAME
+  allow in  [tcp|udp|icmp] [from ADDR] [to ADDR] [port PORTS]
+  allow out [tcp|udp|icmp] [from ADDR] [to ADDR] [port PORTS]
+
+ADDR is an IPv4/IPv6 address or CIDR prefix, or 'any'.
+PORTS is a comma-separated list of ports or ranges (for example 80,443 or 1000-2000).
+"
+
+pub struct Error {
+    pub message: str = "",
+}
+
+@derive(Copy)
+pub struct Policy {
+    pub input: u8 = 0u8,
+    pub forward: u8 = 0u8,
+    pub output: u8 = 1u8,
+}
+
+pub struct Compiled {
+    pub input_rules: Vec<str> = [],
+    pub output_rules: Vec<str> = [],
+    pub policy: Policy = Policy {},
+}
+
+fn trim(s: str) -> str { s.trim().clone() }
+
+fn valid_iface(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 64u64 { return false }
+    let i: u64 = 0u64
+    while i < name.len() {
+        let b: u8 = name.byte(i)
+        let ok: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == '_' || b == '-' || b == '.' || b == ':' || b == '@'
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn valid_addr(addr: str) -> bool {
+    if addr == "any" { return true }
+    if addr.len() == 0u64 || addr.len() > 64u64 { return false }
+    let i: u64 = 0u64
+    while i < addr.len() {
+        let b: u8 = addr.byte(i)
+        let ok: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8) || b == '.' || b == ':' || b == '/'
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn valid_port_list(spec: str) -> bool {
+    if spec.len() == 0u64 { return false }
+    for part in spec.split(",") {
+        let p: str = part.trim()
+        if p.len() == 0u64 { return false }
+        let dash: Option<u64> = find_byte(p, '-')
+        if dash is .Some(pos) {
+            if pos == 0u64 || pos + 1u64 >= p.len() { return false }
+            let a: Option<u64> = parse_port(p[0..pos])
+            let b: Option<u64> = parse_port(p[pos + 1u64..p.len()])
+            if a is .None || b is .None { return false }
+            if (a ?? 0u64) > (b ?? 0u64) { return false }
+        } else {
+            if parse_port(p) is .None { return false }
+        }
+    }
+    true
+}
+
+fn parse_port(s: str) -> Option<u64> {
+    let v: Option<u64> = try { .Some(std.num.parse_u64(s)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    if v is .Some(p) && p >= 1u64 && p <= 65535u64 { .Some(p) } else { .None }
+}
+
+fn find_byte(s: str, ch: u8) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == ch { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+fn port_expr(ports: str) -> str {
+    if ports.contains(",") {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ports.len() + 4u64)
+        out.push_str("{ ")
+        let parts: Vec<str> = ports.split(",")
+        let first: bool = true
+        for p in parts {
+            let t: str = p.trim()
+            if t.len() == 0u64 { continue }
+            if !first { out.push_str(", ") }
+            let dash: Option<u64> = find_byte(t, '-')
+            if dash is .Some(pos) {
+                out.push_str("${t[0..pos]} - ${t[pos + 1u64..t.len()]}")
+            } else {
+                out.push_str(t)
+            }
+            first = false
+        }
+        out.push_str(" }")
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    let dash: Option<u64> = find_byte(ports, '-')
+    if dash is .Some(pos) {
+        return "${ports[0..pos]} - ${ports[pos + 1u64..ports.len()]}"
+    }
+    ports.clone()
+}
+
+fn addr_clause(dir: str, addr: str) -> str {
+    if addr == "any" { return "" }
+    let keyword: str = if dir == "from" { "saddr" } else { "daddr" }
+    if addr.contains(":") { return "ip6 ${keyword} ${addr}" }
+    "ip ${keyword} ${addr}"
+}
+
+fn push_rule(mut c: Compiled, chain: str, rule: str) {
+    if chain == "input" { c.input_rules.push(rule.clone()) } else { c.output_rules.push(rule.clone()) }
+}
+
+fn parse_allow(words: [str], mut c: Compiled) fails { Error } {
+    if words.len() < 2u64 { fail Error { message: "allow needs a direction (in or out)" } }
+    let direction: str = words[1]
+    if direction != "in" && direction != "out" { fail Error { message: "allow expects in or out, got ${direction}" } }
+    let chain: str = if direction == "in" { "input" } else { "output" }
+    if words.len() >= 3u64 && words[2] == "iface" {
+        if words.len() != 4u64 { fail Error { message: "iface rule expects exactly one interface name" } }
+        let iface: str = words[3]
+        if !valid_iface(iface) { fail Error { message: "invalid interface name: ${iface}" } }
+        let prefix: str = if direction == "in" { "iifname" } else { "oifname" }
+        push_rule(mut c, chain, "${prefix} \"${iface}\" accept")
+        return
+    }
+    let proto: str = ""
+    let from_addr: str = "any"
+    let to_addr: str = "any"
+    let ports: str = ""
+    let i: u64 = 2u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "tcp" || a == "udp" || a == "icmp" {
+            if proto.len() > 0u64 { fail Error { message: "duplicate protocol" } }
+            proto = a.clone()
+        } else if a == "from" || a == "to" {
+            i += 1u64
+            if i >= words.len() { fail Error { message: "${a} needs an address" } }
+            let addr: str = words[i]
+            if !valid_addr(addr) { fail Error { message: "invalid address: ${addr}" } }
+            if a == "from" { from_addr = addr.clone() } else { to_addr = addr.clone() }
+        } else if a == "port" {
+            i += 1u64
+            if i >= words.len() { fail Error { message: "port needs a list" } }
+            ports = words[i].clone()
+            if !valid_port_list(ports) { fail Error { message: "invalid port list: ${ports}" } }
+        } else {
+            fail Error { message: "unknown rule token: ${a}" }
+        }
+        i += 1u64
+    }
+    if ports.len() > 0u64 && proto != "tcp" && proto != "udp" {
+        fail Error { message: "port rules need tcp or udp protocol" }
+    }
+    if proto == "icmp" && (from_addr == "any" && to_addr == "any") {
+        push_rule(mut c, chain, "meta l4proto icmp accept")
+        return
+    }
+    let parts: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    if proto.len() > 0u64 { parts.push_str("meta l4proto ${proto} ") }
+    let fc: str = addr_clause("from", from_addr)
+    if fc.len() > 0u64 { parts.push_str("${fc} ") }
+    let tc: str = addr_clause("to", to_addr)
+    if tc.len() > 0u64 { parts.push_str("${tc} ") }
+    if ports.len() > 0u64 { parts.push_str("${proto} dport ${port_expr(ports)} ") }
+    parts.push_str("accept")
+    let rule: str = std.text.from_utf8_lossy(parts.view_of())
+    push_rule(mut c, chain, rule)
+}
+
+pub fn compile_text(text: str) -> Compiled fails { Error } {
+    let c: Compiled = Compiled {}
+    for raw in text.lines() {
+        let line: str = trim(raw)
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let words: Vec<str> = line.split(" ")
+        if words.len() == 0u64 { continue }
+        let head: str = words[0]
+        if head == "policy" {
+            if words.len() != 3u64 { fail Error { message: "policy needs CHAIN ACTION" } }
+            let chain: str = words[1]
+            let action: str = words[2]
+            let coin: u8 = if action == "accept" { 1u8 } else if action == "drop" { 0u8 } else { fail Error { message: "policy action must be accept or drop" } }
+            if chain == "input" { c.policy.input = coin }
+            else if chain == "forward" { c.policy.forward = coin }
+            else if chain == "output" { c.policy.output = coin }
+            else { fail Error { message: "unknown policy chain: ${chain}" } }
+        } else if head == "allow" {
+            parse_allow(words.view_of(), mut c)?
+        } else {
+            fail Error { message: "unknown directive: ${head}" }
+        }
+    }
+    c
+}
+
+pub fn emit(c: Compiled) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    out.push_str("table inet bfw {\n")
+    let chains: [str; 3] = ["input", "forward", "output"]
+    for chain in chains {
+        let policy: u8 = if chain == "input" { c.policy.input } else if chain == "forward" { c.policy.forward } else { c.policy.output }
+        let pol: str = if policy == 1u8 { "accept" } else { "drop" }
+        out.push_str("    chain ${chain} {\n")
+        out.push_str("        type filter hook ${chain} priority 0; policy ${pol};\n")
+        if chain == "input" {
+            out.push_str("        ct state established,related accept\n")
+            out.push_str("        iifname \"lo\" accept\n")
+        } else if chain == "output" {
+            out.push_str("        ct state established,related accept\n")
+            out.push_str("        oifname \"lo\" accept\n")
+        }
+        if chain == "input" {
+            for r in c.input_rules { out.push_str("        ${r}\n") }
+        } else if chain == "output" {
+            for r in c.output_rules { out.push_str("        ${r}\n") }
+        }
+        out.push_str("    }\n")
+    }
+    out.push_str("}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+fn run_check(rules: str) -> (bool, str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("unshare")
+    std.sys.arg(mut cmd, "-rn")
+    std.sys.arg(mut cmd, "nft")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "-")
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try { .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch { e => .Err(e) }
+    let child: std.sys.IoChild = match child_res { .Ok(c) => c, .Err(_) => return (false, "cannot start unshare/nft") }
+    let outb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let errb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let io_res: Result<(), std.sys.IoError> = try {
+        child.write_all(std.bytes.of_str(rules).view_of())?
+        child.close_stdin()
+        loop { let n: u64 = child.read_stdout_some(mut outb)?; if n == 0u64 { break } }
+        loop { let n: u64 = child.read_stderr_some(mut errb)?; if n == 0u64 { break } }
+        .Ok(())
+    } catch {
+        e => .Err(e),
+    }
+    match io_res {
+        .Ok(()) => (),
+        .Err(_) => {
+            std.sys.IoChild.abort(move child)
+            return (false, "nft check I/O failed")
+        },
+    }
+    let exit: Option<std.sys.Exit> = try { .Some(std.sys.IoChild.close_exit(move child)?) } catch { std.sys.IoError { .. } => .None }
+    let msg: str = std.text.from_utf8_lossy(errb.view_of())
+    let ok: bool = match exit { .Some(std.sys.Exit.Code { code }) => code == 0u8, _ => false }
+    (ok, msg)
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let check: bool = false
+    let path: str = ""
+    for a in words {
+        if a == "-h" || a == "--help" { return write_stdout(HELP) }
+        else if a == "-v" || a == "--version" { return write_stdout("${VERSION}\n") }
+        else if a == "--check" { check = true }
+        else if a.starts_with("-") { std.sys.Stdio.eprintln("bfw: unknown option: ${a}"); return 2u8 }
+        else if path.len() == 0u64 { path = a.clone() }
+        else { std.sys.Stdio.eprintln("bfw: too many arguments"); return 2u8 }
+    }
+    if path.len() == 0u64 {
+        std.sys.Stdio.eprintln("bfw: missing rules file")
+        return 2u8
+    }
+    let text: Option<str> = read_file(path)
+    let src: str = match text { .Some(v) => v, .None => { std.sys.Stdio.eprintln("bfw: cannot read ${path}"); return 1u8 } }
+    let comp: Result<Compiled, Error> = try { .Ok(compile_text(src)?) } catch { e => .Err(e) }
+    let c: Compiled = match comp {
+        .Ok(v) => v,
+        .Err(e) => { std.sys.Stdio.eprintln("bfw: ${e.message}"); return 2u8 },
+    }
+    let rules: str = emit(c)
+    if check {
+        let res: (bool, str) = run_check(rules)
+        let ok: bool = res.0
+        let msg: str = res.1
+        if !ok {
+            if msg.len() > 0u64 { std.sys.Stdio.eprintln(msg) } else { std.sys.Stdio.eprintln("bfw: nft rejected the generated ruleset") }
+            return 1u8
+        }
+        std.sys.Stdio.eprintln("bfw: nft syntax check passed")
+        return 0u8
+    }
+    write_stdout(rules)
+}
+
+priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

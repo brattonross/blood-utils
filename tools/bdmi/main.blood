@@ -1,0 +1,212 @@
+namespace bdmi
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bdmi ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bdmi ${VERSION_TRIPLE} — read SMBIOS/DMI information from sysfs without root
+
+usage: bdmi [options]
+
+options:
+  -s, --string FIELD   print one field (dmidecode -s compatible name)
+  -a, --all            include fields that are root-only (shown as unavailable)
+      --list           list supported fields
+  -h, --help           show this help
+  -v, --version        show the version
+"
+
+pub struct Field {
+    pub name: str,
+    pub file: str,
+}
+
+pub const FIELDS: [Field; 23] = [
+    Field { name: "bios-vendor", file: "bios_vendor" },
+    Field { name: "bios-version", file: "bios_version" },
+    Field { name: "bios-release-date", file: "bios_date" },
+    Field { name: "system-manufacturer", file: "sys_vendor" },
+    Field { name: "system-product-name", file: "product_name" },
+    Field { name: "system-version", file: "product_version" },
+    Field { name: "system-serial-number", file: "product_serial" },
+    Field { name: "system-uuid", file: "product_uuid" },
+    Field { name: "system-sku-number", file: "product_sku" },
+    Field { name: "system-family", file: "product_family" },
+    Field { name: "baseboard-manufacturer", file: "board_vendor" },
+    Field { name: "baseboard-product-name", file: "board_name" },
+    Field { name: "baseboard-version", file: "board_version" },
+    Field { name: "baseboard-serial-number", file: "board_serial" },
+    Field { name: "baseboard-asset-tag", file: "board_asset_tag" },
+    Field { name: "chassis-manufacturer", file: "chassis_vendor" },
+    Field { name: "chassis-version", file: "chassis_version" },
+    Field { name: "chassis-serial-number", file: "chassis_serial" },
+    Field { name: "chassis-asset-tag", file: "chassis_asset_tag" },
+    Field { name: "chassis-type", file: "chassis_type" },
+    Field { name: "product-name", file: "product_name" },
+    Field { name: "product-manufacturer", file: "sys_vendor" },
+    Field { name: "product-serial", file: "product_serial" },
+]
+
+const DMI_DIR: str = "/sys/class/dmi/id"
+
+pub fn field_by_name(name: str) -> Option<Field> {
+    for f in FIELDS {
+        if f.name == name { return .Some(Field { name: f.name.clone(), file: f.file.clone() }) }
+    }
+    .None
+}
+
+pub fn path_for(file: str) -> str {
+    "${DMI_DIR}/${file}"
+}
+
+pub fn read_field(field: Field) -> Option<str> needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text(path_for(field.file))?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text.trim().clone())
+}
+
+pub fn chassis_type_name(code: str) -> str {
+    let n: u64 = try { std.num.parse_u64(code)? } catch {
+        std.Malformed { .. } => return code.clone(),
+        std.Overflow { .. } => return code.clone(),
+    }
+    match n {
+        1 => "Other",
+        2 => "Unknown",
+        3 => "Desktop",
+        4 => "Low Profile Desktop",
+        5 => "Pizza Box",
+        6 => "Mini Tower",
+        7 => "Tower",
+        8 => "Portable",
+        9 => "Laptop",
+        10 => "Notebook",
+        11 => "Hand Held",
+        12 => "Docking Station",
+        13 => "All In One",
+        14 => "Sub Notebook",
+        15 => "Space-saving",
+        16 => "Lunch Box",
+        17 => "Main Server Chassis",
+        18 => "Expansion Chassis",
+        19 => "Sub Chassis",
+        20 => "Bus Expansion Chassis",
+        21 => "Peripheral Chassis",
+        22 => "RAID Chassis",
+        23 => "Rack Mount Chassis",
+        24 => "Sealed-case PC",
+        25 => "Multi-system",
+        26 => "CompactPCI",
+        27 => "AdvancedTCA",
+        28 => "Blade",
+        29 => "Blade Enclosure",
+        30 => "Tablet",
+        31 => "Convertible",
+        32 => "Detachable",
+        33 => "IoT Gateway",
+        34 => "Embedded PC",
+        35 => "Mini PC",
+        36 => "Stick PC",
+        _ => code.clone(),
+    }
+}
+
+priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn run(words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let single: Option<str> = .None
+    let show_all: bool = false
+    let list: bool = false
+    let help: bool = false
+    let version: bool = false
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-h" || a == "--help" {
+            help = true
+        } else if a == "-v" || a == "--version" {
+            version = true
+        } else if a == "--list" {
+            list = true
+        } else if a == "-a" || a == "--all" {
+            show_all = true
+        } else if a == "-s" || a == "--string" {
+            i += 1u64
+            if i >= words.len() {
+                std.sys.Stdio.eprintln("bdmi: ${a} needs a field name")
+                return 2u8
+            }
+            single = .Some(words[i].clone())
+        } else if a.starts_with("--string=") {
+            single = .Some(a[9..a.len()].clone())
+        } else {
+            std.sys.Stdio.eprintln("bdmi: unknown argument: ${a}")
+            return 2u8
+        }
+        i += 1u64
+    }
+    if help { return write_stdout(HELP) }
+    if version { return write_stdout("${VERSION}\n") }
+    if list {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512)
+        for f in FIELDS {
+            out.push_str(f.name)
+            out.push_byte('\n')
+        }
+        return write_stdout(std.text.from_utf8_lossy(out.view_of()))
+    }
+    if single is .Some(name) {
+        let field: Field = match field_by_name(name) {
+            .Some(f) => f,
+            .None => {
+                std.sys.Stdio.eprintln("bdmi: unknown field: ${name}")
+                return 2u8
+            },
+        }
+        let value: Option<str> = read_field(field)
+        if value is .Some(v) {
+            if name == "chassis-type" {
+                return write_stdout("${chassis_type_name(v)}\n")
+            }
+            return write_stdout("${v}\n")
+        }
+        std.sys.Stdio.eprintln("bdmi: cannot read ${field.name} (${path_for(field.file)})")
+        return 1u8
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024)
+    let seen: Vec<str> = Vec.with_capacity(23)
+    for f in FIELDS {
+        let duplicate: bool = false
+        for s in seen.view_of() {
+            if s == f.name { duplicate = true }
+        }
+        if duplicate { continue }
+        seen.push(f.name.clone())
+        let value: Option<str> = read_field(f)
+        if value is .Some(v) {
+            let shown: str = if f.name == "chassis-type" { chassis_type_name(v) } else { v }
+            out.push_str("${f.name}: ${shown}\n")
+        } else if show_all {
+            out.push_str("${f.name}: <unavailable>\n")
+        }
+    }
+    write_stdout(std.text.from_utf8_lossy(out.view_of()))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let words: Vec<str> = std.os.args()
+        run(words.view_of())
+    }
+}

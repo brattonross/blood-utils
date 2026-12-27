@@ -1,0 +1,192 @@
+namespace bsmart
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bsmart ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bsmart ${VERSION_TRIPLE} — rootless drive information from sysfs
+
+usage: bsmart [options] [DEVICE]
+
+options:
+      --scan       list detected drives in smartctl --scan format
+  -h, --help       show this help
+  -v, --version    show the version
+"
+
+pub struct Device {
+    pub name: str = "",
+    pub kind: str = "",
+    pub model: str = "",
+    pub vendor: str = "",
+    pub revision: str = "",
+    pub serial: str = "",
+    pub state: str = "",
+    pub firmware: str = "",
+    pub transport: str = "",
+    pub temperature: str = "",
+}
+
+priv fn read_opt(path: str) -> str needs { std.sys.Fs } {
+    let v: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    match v {
+        .Some(s) => s.trim().clone(),
+        .None => "",
+    }
+}
+
+priv fn nvme_device(name: str) -> Device needs { std.sys.Fs } {
+    let base: str = "/sys/class/nvme/${name}"
+    let d: Device = Device { name: name.clone(), kind: "nvme" }
+    d.model = read_opt("${base}/model")
+    d.serial = read_opt("${base}/serial")
+    d.firmware = read_opt("${base}/firmware_rev")
+    d.state = read_opt("${base}/state")
+    d.transport = read_opt("${base}/transport")
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(base)? } catch {
+        std.sys.IoError { .. } => [],
+    }
+    for e in entries {
+        if e.name.starts_with("hwmon") {
+            let raw: str = read_opt("${base}/${e.name}/temp1_input")
+            if raw.len() > 0u64 {
+                let milli: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch {
+                    std.Malformed { .. } => .None,
+                    std.Overflow { .. } => .None,
+                }
+                if milli is .Some(m) {
+                    let whole: u64 = m / 1000u64
+                    let frac: u64 = (m % 1000u64) / 100u64
+                    d.temperature = "${whole}.${frac}"
+                }
+                break
+            }
+        }
+    }
+    d
+}
+
+priv fn scsi_device(name: str) -> Device needs { std.sys.Fs } {
+    let base: str = "/sys/block/${name}/device"
+    let d: Device = Device { name: name.clone(), kind: "scsi" }
+    d.model = read_opt("${base}/model")
+    d.vendor = read_opt("${base}/vendor")
+    d.revision = read_opt("${base}/rev")
+    d.serial = read_opt("${base}/serial")
+    d.state = read_opt("${base}/state")
+    d
+}
+
+pub fn scan_devices() -> Vec<Device> needs { std.sys.Fs } {
+    let out: Vec<Device> = []
+    let block_entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/block")? } catch {
+        std.sys.IoError { .. } => [],
+    }
+    let blocks: Vec<str> = []
+    for e in block_entries {
+        if e.name.starts_with("sd") || e.name.starts_with("vd") {
+            blocks.push(e.name.clone())
+        }
+    }
+    blocks.sort()
+    for name in blocks {
+        out.push(scsi_device(name))
+    }
+    let class_entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list("/sys/class/nvme")? } catch {
+        std.sys.IoError { .. } => [],
+    }
+    for e in class_entries {
+        if e.name.starts_with("nvme") {
+            out.push(nvme_device(e.name))
+        }
+    }
+    out
+}
+
+pub fn device_path(d: Device) -> str {
+    if d.kind == "nvme" { "/dev/${d.name}" } else { "/dev/${d.name}" }
+}
+
+pub fn smartctl_scan_line(d: Device) -> str {
+    if d.kind == "nvme" {
+        "/dev/${d.name} -d nvme # /dev/${d.name}, NVMe device"
+    } else {
+        "/dev/${d.name} -d scsi # /dev/${d.name}, SCSI device"
+    }
+}
+
+fn format_device(d: Device) -> str {
+    let out: str = "${d.name} (${device_path(d)}):\n"
+    if d.model.len() > 0u64 { out.push("  model: ${d.model}\n") }
+    if d.vendor.len() > 0u64 { out.push("  vendor: ${d.vendor}\n") }
+    if d.revision.len() > 0u64 { out.push("  revision: ${d.revision}\n") }
+    if d.serial.len() > 0u64 { out.push("  serial: ${d.serial}\n") }
+    if d.firmware.len() > 0u64 { out.push("  firmware: ${d.firmware}\n") }
+    if d.transport.len() > 0u64 { out.push("  transport: ${d.transport}\n") }
+    if d.state.len() > 0u64 { out.push("  state: ${d.state}\n") }
+    if d.temperature.len() > 0u64 { out.push("  temperature: ${d.temperature} C\n") }
+    out
+}
+
+priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let scan: bool = false
+    let selected: str = ""
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if a == "-h" || a == "--help" { return write_stdout(HELP) }
+        if a == "-v" || a == "--version" { return write_stdout("${VERSION}\n") }
+        if a == "--scan" { scan = true }
+        else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("bsmart: unknown option: ${a}")
+            return 2u8
+        } else if selected.len() == 0u64 {
+            selected = a.clone()
+        } else {
+            std.sys.Stdio.eprintln("bsmart: too many arguments")
+            return 2u8
+        }
+        i += 1u64
+    }
+    let devices: Vec<Device> = scan_devices()
+    if scan {
+        let out: str = ""
+        for d in devices {
+            out.push(smartctl_scan_line(d))
+            out.push("\n")
+        }
+        return write_stdout(out)
+    }
+    if selected.len() > 0u64 {
+        let want: str = if selected.starts_with("/dev/") { selected[5..selected.len()] } else { selected }
+        for d in devices {
+            if d.name == want { return write_stdout(format_device(d)) }
+        }
+        std.sys.Stdio.eprintln("bsmart: device not found: ${selected}")
+        return 1u8
+    }
+    let out: str = ""
+    for d in devices {
+        out.push(format_device(d))
+        out.push("\n")
+    }
+    write_stdout(out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

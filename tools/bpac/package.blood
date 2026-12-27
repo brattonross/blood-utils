@@ -1,0 +1,6 @@
+Package {
+    name: "bpac"
+    version: "0.1.0"
+    entry: "bpac.main"
+    deps: [Dep { name: "tar", source: .Blood }]
+}

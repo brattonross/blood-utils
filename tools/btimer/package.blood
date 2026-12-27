@@ -1,0 +1,5 @@
+Package {
+    name: "btimer"
+    version: "0.1.0"
+    entry: "btimer.main"
+}

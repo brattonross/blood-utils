@@ -48,8 +48,8 @@ else
     echo "skip grepcompat: needs GNU grep and bgrep"
 fi
 if [ -n "${BBENCH:-}" ] && [ -x "${BBENCH:-}" ] && [ -n "${BASELINE_BIN:-}" ] && [ -x "${BASELINE_BIN:-}" ] && [ -n "${BASELINE_DATA_ENV:-}" ]; then
-    run transfusion ./tools/transfusion/bench.sh
+    run bcd ./tools/bcd/bench.sh
 else
-    echo "skip transfusion: set BBENCH, BASELINE_BIN and BASELINE_DATA_ENV"
+    echo "skip bcd: set BBENCH, BASELINE_BIN and BASELINE_DATA_ENV"
 fi
 exit "$status"

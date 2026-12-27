@@ -1,0 +1,5 @@
+Package {
+    name: "bfw"
+    version: "0.1.0"
+    entry: "bfw.main"
+}

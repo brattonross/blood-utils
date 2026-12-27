@@ -6,7 +6,7 @@ if [ "${USE_THORN:-0}" = 1 ]; then
 else
     run_blood() { "${BLOOD:-blood}" "$@"; }
 fi
-TOOLS="barchive bdirenv beza bfetch findcompat grepcompat transfusion"
+TOOLS="barchive bdirenv bdmi beza bfetch bfm bfw bget bload bman bpac bsmart btimer btldr btorrent bview findcompat grepcompat bcd"
 run_blood load .
 for tool in $TOOLS; do
     echo "== $tool"

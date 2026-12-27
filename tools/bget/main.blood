@@ -1,0 +1,219 @@
+namespace bget
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bget ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bget ${VERSION_TRIPLE} — HTTP/HTTPS file downloader
+
+usage: bget [options] URL
+
+options:
+  -O, --output-document FILE   write body to FILE ('-' for stdout)
+  -q, --quiet                  suppress progress output
+      --timeout-ms N           overall timeout in milliseconds (0 = default)
+  -h, --help                   show this help
+  -v, --version                show the version
+"
+
+pub struct Options {
+    pub url: str = "",
+    pub output: Option<str> = .None,
+    pub quiet: bool = false,
+    pub timeout_ms: u64 = 0u64,
+    pub help: bool = false,
+    pub version: bool = false,
+    pub error: Option<str> = .None,
+}
+
+pub fn basename_from_url(url: str) -> str {
+    let end: u64 = url.len()
+    let i: u64 = 0u64
+    while i < end {
+        let b: u8 = url.byte(i)
+        if b == '?' || b == '#' {
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    let last_slash: Option<u64> = .None
+    let k: u64 = 0u64
+    while k < end {
+        if url.byte(k) == '/' { last_slash = .Some(k) }
+        k += 1u64
+    }
+    let start: u64 = match last_slash {
+        .Some(pos) => pos + 1u64,
+        .None => 0u64,
+    }
+    let name: str = url[start..end]
+    if name.len() == 0u64 { "index.html" } else { name.clone() }
+}
+
+pub fn parse_options(words: [str]) -> Options {
+    let o: Options = Options {}
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if o.url.len() == 0u64 && !a.starts_with("-") {
+            o.url = a.clone()
+        } else if a == "-h" || a == "--help" {
+            o.help = true
+        } else if a == "-v" || a == "--version" {
+            o.version = true
+        } else if a == "-q" || a == "--quiet" {
+            o.quiet = true
+        } else if a == "-O" || a == "--output-document" {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("${a} needs a path")
+                break
+            }
+            o.output = .Some(words[i].clone())
+        } else if a.starts_with("-O") {
+            let v: str = a[2..a.len()].clone()
+            if v.len() == 0u64 {
+                o.error = .Some("-O needs a path")
+                break
+            }
+            o.output = .Some(v)
+        } else if a.starts_with("--output-document=") {
+            let v: str = a[18..a.len()].clone()
+            if v.len() == 0u64 {
+                o.error = .Some("--output-document needs a path")
+                break
+            }
+            o.output = .Some(v)
+        } else if a == "--timeout-ms" {
+            i += 1u64
+            if i >= words.len() {
+                o.error = .Some("--timeout-ms needs a number")
+                break
+            }
+            let v: Option<u64> = try { .Some(std.num.parse_u64(words[i])?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if v is .Some(ms) { o.timeout_ms = ms } else { o.error = .Some("--timeout-ms needs a number"); break }
+        } else if a.starts_with("--timeout-ms=") {
+            let s: str = a[13..a.len()]
+            let v: Option<u64> = try { .Some(std.num.parse_u64(s)?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if v is .Some(ms) { o.timeout_ms = ms } else { o.error = .Some("--timeout-ms needs a number"); break }
+        } else if a.starts_with("-") && a.len() > 1u64 {
+            o.error = .Some("unknown option: ${a}")
+            break
+        } else {
+            o.error = .Some("only one URL is supported")
+            break
+        }
+        i += 1u64
+    }
+    o
+}
+
+priv fn write_stdout(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(bytes)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn download(o: Options) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
+    let req: http.ClientRequest = http.ClientRequest.get(o.url)
+    if o.timeout_ms > 0u64 {
+        let t: http.ClientTimeout = http.ClientTimeout.default()
+        req = req.with_timeout(http.ClientTimeout { total_ms: o.timeout_ms, ..t })
+    }
+    req = req.with_max_response_bytes(1_073_741_824u64)
+    let resp_result: Result<http.ClientResponse, http.ClientError> = try {
+        .Ok(http.Client.execute(req)?)
+    } catch {
+        e => .Err(e),
+    }
+    let resp: http.ClientResponse = match resp_result {
+        .Ok(r) => r,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("bget: ${e.describe()}")
+            return 1u8
+        },
+    }
+    if !resp.is_ok() {
+        std.sys.Stdio.eprintln("bget: HTTP ${resp.status}")
+        return 1u8
+    }
+    let dest: Option<str> = o.output
+    match dest {
+        .Some(path) => {
+            if path == "-" {
+                return write_stdout(resp.body.clone())
+            }
+            let body: Vec<u8> = resp.body
+            let wrote: Result<(), std.sys.IoError> = try {
+                .Ok(std.sys.Fs.write(path, body)?)
+            } catch {
+                e => .Err(e),
+            }
+            match wrote {
+                .Ok(()) => {
+                    if !o.quiet { std.sys.Stdio.write_out("bget: saved '${path}'\n") catch { std.sys.IoError { .. } => return 1u8 } }
+                    0u8
+                },
+                .Err(_) => {
+                    std.sys.Stdio.eprintln("bget: cannot write ${path}")
+                    1u8
+                },
+            }
+        },
+        .None => {
+            let path: str = basename_from_url(o.url)
+            let body: Vec<u8> = resp.body
+            let wrote: Result<(), std.sys.IoError> = try {
+                .Ok(std.sys.Fs.write(path, body)?)
+            } catch {
+                e => .Err(e),
+            }
+            match wrote {
+                .Ok(()) => {
+                    if !o.quiet { std.sys.Stdio.write_out("bget: saved '${path}'\n") catch { std.sys.IoError { .. } => return 1u8 } }
+                    0u8
+                },
+                .Err(_) => {
+                    std.sys.Stdio.eprintln("bget: cannot write ${path}")
+                    1u8
+                },
+            }
+        },
+    }
+}
+
+fn run(words: Vec<str>) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
+    let o: Options = parse_options(words.view_of())
+    if o.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bget: ${msg}")
+        std.sys.Stdio.eprintln("try 'bget --help'")
+        return 2u8
+    }
+    if o.help {
+        return try { std.sys.Stdio.write_out(HELP)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+    }
+    if o.version {
+        return try { std.sys.Stdio.write_out("${VERSION}\n")?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+    }
+    if o.url.len() == 0u64 {
+        std.sys.Stdio.eprintln("bget: missing URL")
+        return 2u8
+    }
+    download(o)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

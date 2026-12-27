@@ -1,0 +1,104 @@
+namespace bpac
+
+pub struct Update {
+    pub name: str = "",
+    pub old_version: str = "",
+    pub new_version: str = "",
+}
+
+fn configured_repos(config_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let repos: Vec<str> = []
+    let text: str = try {
+        std.sys.Fs.read_text(config_path)?
+    } catch {
+        std.sys.IoError { .. } => return repos,
+        std.Malformed { .. } => return repos,
+    }
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.len() > 2u64 && t.starts_with("[") && t.ends_with("]") {
+            let name: str = t[1..t.len() - 1u64]
+            if name != "options" { repos.push(name.clone()) }
+        }
+    }
+    repos
+}
+
+priv fn read_sync_repo(db_path: str, mut sync: std.Map<str, str>) -> () needs { std.sys.Fs } fails { Error } {
+    let file_bytes: Vec<u8> = try {
+        std.sys.Fs.read(db_path)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let tar_result: Result<Vec<u8>, std.compress.gzip.Error> = try {
+        .Ok(std.compress.gzip.decompress(file_bytes.view_of(), 1_073_741_824u64)?)
+    } catch {
+        e => .Err(e),
+    }
+    let tar_bytes: Vec<u8> = match tar_result {
+        .Ok(v) => v,
+        .Err(e) => fail Error { message: "cannot decompress ${db_path}: $e" },
+    }
+    let r: tar.Reader = tar.Reader.new()
+    r.push(tar_bytes.view_of())
+    r.finish()
+    let current_desc: bool = false
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let step_res: Result<tar.Step, tar.Error> = try { .Ok(r.next()?) } catch { e => .Err(e) }
+        let step: tar.Step = match step_res {
+            .Ok(v) => v,
+            .Err(e) => fail Error { message: "cannot read ${db_path}: $e" },
+        }
+        match step {
+            .Entry { header } => {
+                current_desc = header.path.ends_with("/desc")
+                body.clear()
+            },
+            .Data { at, len } => {
+                if current_desc {
+                    let buf: [u8] = r.buffer()
+                    body.push_bytes(buf[at..at + len])
+                }
+            },
+            .EntryEnd => {
+                if current_desc {
+                    let text: str = std.text.from_utf8_lossy(body.view_of())
+                    let rec: Record = parse_desc(text)
+                    if rec.name.len() > 0u64 && rec.version.len() > 0u64 {
+                        let replace: bool = match sync.get_cloned_str(rec.name) {
+                            .Some(old) => vercmp(rec.version, old) > 0i64,
+                            .None => true,
+                        }
+                        if replace { sync.insert(rec.name.clone(), rec.version.clone()) }
+                    }
+                }
+                current_desc = false
+            },
+            .End => break,
+            .NeedMore => fail Error { message: "truncated sync database ${db_path}" },
+        }
+    }
+}
+
+pub fn find_updates(local_root: str, sync_dir: str, config_path: str) -> Vec<Update> needs { std.sys.Fs } fails { Error } {
+    let db: Db = Db.open(local_root)?
+    let repos: Vec<str> = configured_repos(config_path)
+    let sync: std.Map<str, str> = std.Map.new<str, str>()
+    for repo in repos {
+        let path: str = std.path.join(sync_dir, "${repo}.db")
+        read_sync_repo(path, mut sync)?
+    }
+    let out: Vec<Update> = Vec.with_capacity(64u64)
+    for rec in db.records {
+        match sync.get_cloned_str(rec.name) {
+            .Some(new_version) => {
+                if vercmp(rec.version, new_version) < 0i64 {
+                    out.push(Update { name: rec.name.clone(), old_version: rec.version.clone(), new_version })
+                }
+            },
+            .None => (),
+        }
+    }
+    out
+}

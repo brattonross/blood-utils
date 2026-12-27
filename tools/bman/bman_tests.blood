@@ -1,0 +1,76 @@
+namespace bman
+
+test "options parse sections and flags" {
+    let a: Options = parse_options(["bash"])
+    assert a.error is .None && a.name == "bash" && a.section == "" && !a.where
+    let b: Options = parse_options(["3", "printf"])
+    assert b.error is .None && b.section == "3" && b.name == "printf"
+    let c: Options = parse_options(["-w", "git-commit"])
+    assert c.error is .None && c.where && c.name == "git-commit"
+    assert parse_options(["--bogus"]).error is .Some(_)
+    assert parse_options(["a", "b"]).error is .Some(_)
+}
+
+test "strip_sgr removes color and underline sequences" {
+    let input: [u8] = [65u8, 27u8, 91u8, 52u8, 109u8, 66u8, 27u8, 91u8, 48u8, 109u8, 67u8]
+    let out: Vec<u8> = strip_sgr(input)
+    assert std.bytes.eq(out.view_of(), b"ABC")
+}
+
+test "find_page and read_page handle gzip pages and section order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m/man1")?
+        std.sys.Fs.make_dir_all("/m/man3")?
+        std.sys.Fs.make_dir_all("/m/man3p")?
+        let roff: str = ".TH FOO 1\n.SH NAME\nfoo \\- test\n"
+        let gz: Vec<u8> = std.compress.gzip.compress(std.bytes.of_str(roff).view_of())
+        std.sys.Fs.write("/m/man1/foo.1.gz", gz)?
+        std.sys.Fs.write("/m/man3/foo.3.gz", gz)?
+        std.sys.Fs.write("/m/man3p/bar.3p.gz", gz)?
+        let roots: Vec<str> = ["/m"]
+        let secs: Vec<str> = default_sections()
+        assert find_page(roots.view_of(), secs.view_of(), "foo", "") is .Some("/m/man1/foo.1.gz")
+        assert find_page(roots.view_of(), secs.view_of(), "foo", "3") is .Some("/m/man3/foo.3.gz")
+        assert find_page(roots.view_of(), secs.view_of(), "bar", "3") is .Some("/m/man3p/bar.3p.gz")
+        assert find_page(roots.view_of(), secs.view_of(), "foo", "5") is .None
+        let data: Option<Vec<u8>> = read_page("/m/man1/foo.1.gz")
+        match data {
+            .Some(raw) => assert std.bytes.eq(raw.view_of(), std.bytes.of_str(roff).view_of()),
+            .None => assert false,
+        }
+    }
+}
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012-/ ._"
+    let n: u64 = t.pick(32u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven options and SGR filtering never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 14] = [
+        "-w", "--where", "-h", "--help", "-v", "--version", "--bogus",
+        "3", "1", "3p", "close", "a/b", "", "--",
+    ]
+    for _ in 0..8u64 {
+        let n: u64 = t.pick(6u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            if t.pick(3u64) == 0u64 {
+                args.push(fuzz_text(mut t))
+            } else {
+                args.push(pool[t.pick(pool.len())].clone())
+            }
+        }
+        let _ = parse_options(args.view_of())
+        let blen: u64 = t.pick(64u64)
+        let bytes: Vec<u8> = Vec.with_capacity(blen)
+        for _ in 0..blen { bytes.push(t.pick(256u64).to_u8()) }
+        let stripped: Vec<u8> = strip_sgr(bytes.view_of())
+        assert stripped.len() <= bytes.len()
+        let collapsed: Vec<u8> = collapse_blank(bytes.view_of())
+        assert collapsed.len() <= bytes.len()
+        let _ = looks_like_section(fuzz_text(mut t))
+    }
+}

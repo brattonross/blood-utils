@@ -1,0 +1,71 @@
+namespace btimer
+
+priv fn words(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "parse_duration handles plain numbers and unit combinations" {
+    assert parse_duration("10") == .Some(10_000u64)
+    assert parse_duration("5m") == .Some(300_000u64)
+    assert parse_duration("1h 5m 30s") == .Some(3_930_000u64)
+    assert parse_duration("2d 1h") == .Some(176_400_000u64)
+    assert parse_duration("500ms") == .Some(500u64)
+    assert parse_duration("0") == .Some(0u64)
+    assert parse_duration("") is .None
+    assert parse_duration("5x") is .None
+    assert parse_duration("5m junk") is .None
+    assert parse_duration("m5") is .None
+}
+
+test "format_time renders mm:ss and h:mm:ss" {
+    assert format_time(0u64) == "00:00"
+    assert format_time(59_999u64) == "00:59"
+    assert format_time(60_000u64) == "01:00"
+    assert format_time(3_600_000u64) == "1:00:00"
+    assert format_time(3_930_000u64) == "1:05:30"
+    assert format_time(36_000_000u64) == "10:00:00"
+}
+
+test "parse_options accepts help, version and multi-word duration" {
+    let o: Options = parse_options(words(["1h", "5m"]).view_of())
+    assert o.error is .None && o.spec == "1h 5m" && !o.help && !o.version
+    assert parse_options(words(["--version"]).view_of()).version
+    assert parse_options(words(["--help"]).view_of()).help
+    assert parse_options(words(["--bogus"]).view_of()).error is .Some(_)
+}
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let alphabet: str = "0123456789wdhms.+-: \t abcXYZ"
+    let n: u64 = t.pick(40u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven durations and options never trap" (seed: u64, mut t: std.Tape) {
+    let pool: [str; 13] = [
+        "-h", "--help", "-v", "--version", "--bogus", "1h", "5m",
+        "1h 5m", "0", "", "-", "1.5", "999999999999999999999999999999",
+    ]
+    let checked: u64 = 0u64
+    for _ in 0..10u64 {
+        let raw: str = fuzz_text(mut t)
+        if parse_duration(raw) is .Some(ms) {
+            assert format_time(ms).len() > 0u64
+        }
+        let n: u64 = t.pick(6u64)
+        let args: Vec<str> = Vec.with_capacity(n)
+        for _ in 0..n {
+            if t.pick(3u64) == 0u64 {
+                args.push(fuzz_text(mut t))
+            } else {
+                args.push(pool[t.pick(pool.len())].clone())
+            }
+        }
+        let _ = parse_options(args.view_of())
+        let _ = format_time(t.draw<u64>())
+        checked += 1u64
+    }
+    assert checked == 10u64
+}

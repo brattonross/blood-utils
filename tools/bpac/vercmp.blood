@@ -1,0 +1,170 @@
+namespace bpac
+
+fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+fn is_alnum(b: u8) -> bool {
+    is_digit(b) || is_alpha(b)
+}
+
+fn cmp_range(a: str, a0: u64, a1: u64, b: str, b0: u64, b1: u64) -> i64 {
+    let na: u64 = a1 - a0
+    let nb: u64 = b1 - b0
+    let n: u64 = if na < nb { na } else { nb }
+    let i: u64 = 0u64
+    while i < n {
+        let ca: u8 = a.byte(a0 + i)
+        let cb: u8 = b.byte(b0 + i)
+        if ca < cb { return -1i64 }
+        if ca > cb { return 1i64 }
+        i += 1u64
+    }
+    if na < nb { -1i64 } else if na > nb { 1i64 } else { 0i64 }
+}
+
+pub fn rpmvercmp(a: str, b: str) -> i64 {
+    if a == b { return 0i64 }
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    let p1: u64 = 0u64
+    let p2: u64 = 0u64
+    while i < la && j < lb {
+        while i < la && !is_alnum(a.byte(i)) { i += 1u64 }
+        while j < lb && !is_alnum(b.byte(j)) { j += 1u64 }
+        if i >= la || j >= lb { break }
+        if (i - p1) != (j - p2) {
+            return if (i - p1) < (j - p2) { -1i64 } else { 1i64 }
+        }
+        let a0: u64 = i
+        let b0: u64 = j
+        if is_digit(a.byte(a0)) {
+            while i < la && is_digit(a.byte(i)) { i += 1u64 }
+            while j < lb && is_digit(b.byte(j)) { j += 1u64 }
+            if a0 == i { return -1i64 }
+            if b0 == j { return 1i64 }
+            let a1: u64 = a0
+            while a1 < i && a.byte(a1) == 48u8 { a1 += 1u64 }
+            let b1: u64 = b0
+            while b1 < j && b.byte(b1) == 48u8 { b1 += 1u64 }
+            if (i - a1) > (j - b1) { return 1i64 }
+            if (j - b1) > (i - a1) { return -1i64 }
+            let c: i64 = cmp_range(a, a1, i, b, b1, j)
+            if c != 0i64 { return c }
+        } else {
+            while i < la && is_alpha(a.byte(i)) { i += 1u64 }
+            while j < lb && is_alpha(b.byte(j)) { j += 1u64 }
+            if a0 == i { return -1i64 }
+            if b0 == j { return -1i64 }
+            let c: i64 = cmp_range(a, a0, i, b, b0, j)
+            if c != 0i64 { return c }
+        }
+        p1 = i
+        p2 = j
+    }
+    let one_end: bool = i >= la
+    let two_end: bool = j >= lb
+    if one_end && two_end { return 0i64 }
+    let one_alpha: bool = !one_end && is_alpha(a.byte(i))
+    let two_alpha: bool = !two_end && is_alpha(b.byte(j))
+    if (one_end && !two_alpha) || one_alpha { -1i64 } else { 1i64 }
+}
+
+pub struct Evr {
+    pub epoch: str = "0",
+    pub version: str = "",
+    pub release: Option<str> = .None,
+}
+
+pub fn parse_evr(s: str) -> Evr {
+    let n: u64 = s.len()
+    let k: u64 = 0u64
+    while k < n && is_digit(s.byte(k)) { k += 1u64 }
+    let evr: Evr = Evr { version: s.clone() }
+    let after_epoch: u64 = if k < n && s.byte(k) == 58u8 {
+        if k == 0u64 { evr.epoch = "0" } else { evr.epoch = s[0..k].clone() }
+        k + 1u64
+    } else {
+        0u64
+    }
+    let dash: Option<u64> = .None
+    let i: u64 = after_epoch
+    while i < n {
+        if s.byte(i) == 45u8 { dash = .Some(i) }
+        i += 1u64
+    }
+    match dash {
+        .Some(d) => {
+            evr.version = s[after_epoch..d].clone()
+            evr.release = .Some(s[d + 1u64..n].clone())
+        },
+        .None => {
+            evr.version = s[after_epoch..n].clone()
+        },
+    }
+    evr
+}
+
+pub fn vercmp(a: str, b: str) -> i64 {
+    if a == b { return 0i64 }
+    let ea: Evr = parse_evr(a)
+    let eb: Evr = parse_evr(b)
+    let r: i64 = rpmvercmp(ea.epoch, eb.epoch)
+    if r != 0i64 { return r }
+    let v: i64 = rpmvercmp(ea.version, eb.version)
+    if v != 0i64 { return v }
+    match (ea.release, eb.release) {
+        (.Some(ra), .Some(rb)) => rpmvercmp(ra, rb),
+        _ => 0i64,
+    }
+}
+
+pub struct Spec {
+    pub base: str = "",
+    pub op: str = "",
+    pub version: str = "",
+}
+
+pub fn parse_spec(spec: str) -> Spec {
+    let s: Spec = Spec { base: spec.clone() }
+    let n: u64 = spec.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = spec.byte(i)
+        if b == 60u8 || b == 62u8 {
+            s.base = spec[0..i].clone()
+            if i + 1u64 < n && spec.byte(i + 1u64) == 61u8 {
+                s.op = spec[i..i + 2u64].clone()
+                s.version = spec[i + 2u64..n].clone()
+            } else {
+                s.op = spec[i..i + 1u64].clone()
+                s.version = spec[i + 1u64..n].clone()
+            }
+            return s
+        }
+        if b == 61u8 {
+            s.base = spec[0..i].clone()
+            s.op = "="
+            s.version = spec[i + 1u64..n].clone()
+            return s
+        }
+        i += 1u64
+    }
+    s
+}
+
+pub fn spec_satisfied(provided: str, op: str, required: str) -> bool {
+    let c: i64 = vercmp(provided, required)
+    if op == "=" { c == 0i64 }
+    else if op == ">=" { c >= 0i64 }
+    else if op == "<=" { c <= 0i64 }
+    else if op == ">" { c > 0i64 }
+    else if op == "<" { c < 0i64 }
+    else { false }
+}

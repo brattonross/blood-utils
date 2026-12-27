@@ -1,0 +1,5 @@
+Package {
+    name: "bload"
+    version: "0.1.0"
+    entry: "bload.main"
+}

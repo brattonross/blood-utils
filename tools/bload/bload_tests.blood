@@ -1,0 +1,137 @@
+namespace bload
+
+test "expression evaluator handles defaults and arithmetic" {
+    assert (eval("min(ram / 2, 4096)", 8192.0) ?? -1.0) == 4096.0
+    assert (eval("min(ram / 2, 4096)", 4096.0) ?? -1.0) == 2048.0
+    assert (eval("ram * 0.25", 8000.0) ?? -1.0) == 2000.0
+    assert (eval("max(100, ram / 10) + 2^3", 2000.0) ?? -1.0) == 208.0
+    assert (eval("(ram - 4) / 2 + ram % 3", 10.0) ?? -1.0) == 4.0
+}
+
+test "expression evaluator rejects bad input" {
+    let r1: Result<f64, Error> = try { .Ok(eval("foo", 100.0)?) } catch { e => .Err(e) }
+    let r2: Result<f64, Error> = try { .Ok(eval("1 +", 100.0)?) } catch { e => .Err(e) }
+    let r3: Result<f64, Error> = try { .Ok(eval("ram / 0", 100.0)?) } catch { e => .Err(e) }
+    let r4: Result<f64, Error> = try { .Ok(eval("min(1, 2) trailing", 100.0)?) } catch { e => .Err(e) }
+    assert r1 is .Err(_) && r2 is .Err(_) && r3 is .Err(_) && r4 is .Err(_)
+}
+
+test "unit_name_from_path follows systemd escaping" {
+    assert unit_name_from_path("/waldo", ".mount") == "waldo.mount"
+    assert unit_name_from_path("/waldo/quuix", ".mount") == "waldo-quuix.mount"
+    assert unit_name_from_path("/waldo/quuix/", ".mount") == "waldo-quuix.mount"
+    assert unit_name_from_path("/waldo/quuix//", ".mount") == "waldo-quuix.mount"
+    assert unit_name_from_path("/", ".mount") == "-.mount"
+    assert unit_name_from_path("///", ".mount") == "-.mount"
+    assert unit_name_from_path("/a b", ".mount") == "a\\x20b.mount"
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+test "config loading computes default size and respects limits" {
+    provide { std.sys.MemFs } {
+        put("/r/proc/meminfo", "MemTotal:       32768000 kB\n")?
+        put("/r/proc/cmdline", "quiet\n")?
+        put("/r/etc/systemd/zram-generator.conf", "[zram0]\ncompression-algorithm = zstd\n")?
+        let ds: Vec<Device> = load_all("/r", false)?
+        assert ds.len() == 1u64
+        assert ds[0].name == "zram0"
+        assert ds[0].compression == "zstd"
+        assert ds[0].disksize == 4096u64 * 1024u64 * 1024u64
+        assert ds[0].swap_priority == 100i64
+        assert ds[0].options == "discard"
+        assert is_swap(ds[0])
+        put("/r/etc/systemd/zram-generator.conf", "[zram0]\nhost-memory-limit = 100\n")?
+        let disabled: Vec<Device> = load_all("/r", false)?
+        assert disabled[0].disksize == 0u64
+        put("/r/etc/systemd/zram-generator.conf", "[zram0]\nzram-size = 0\nswap-priority = 5\noptions = nofail,discard\n")?
+        let zero: Vec<Device> = load_all("/r", false)?
+        assert zero[0].disksize == 0u64 && zero[0].swap_priority == 5i64 && zero[0].options == "nofail,discard"
+        put("/r/etc/systemd/zram-generator.conf", "[zram1]\nzram-fraction = 0.25\nmax-zram-size = 6000\nmount-point = /var/tmp\n")?
+        let m: Vec<Device> = load_all("/r", false)?
+        assert m[0].name == "zram1" && m[0].disksize == 6000u64 * 1024u64 * 1024u64
+        assert !is_swap(m[0]) && effective_fs_type(m[0]) == "ext2"
+    }
+}
+
+test "kernel cmdline option last value wins" {
+    provide { std.sys.MemFs } {
+        put("/r/proc/meminfo", "MemTotal: 2048000 kB\n")?
+        put("/r/proc/cmdline", "quiet systemd.zram=0")?
+        assert kernel_zram_option("/r") is .Some(false)
+        put("/r/proc/cmdline", "quiet systemd.zram=off systemd.zram=on")?
+        assert kernel_zram_option("/r") is .Some(true)
+        put("/r/proc/cmdline", "quiet systemd.zram")?
+        assert kernel_zram_option("/r") is .Some(true)
+    }
+}
+priv fn fuzz_text(mut t: std.Tape, alphabet: str, max: u64) -> str {
+    let n: u64 = t.pick(max)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: tape-driven expressions, unit names and algorithms never trap" (seed: u64, mut t: std.Tape) {
+    let expr_alpha: str = "0123456789.+-*/%^(), _abcdefghijklmnopqrstuvwxyz\t"
+    let path_alpha: str = "abcXYZ012/._ -:%$\\"
+    let comp_alpha: str = "abcXYZ012(), _-"
+    for _ in 0..10u64 {
+        let raw: str = fuzz_text(mut t, expr_alpha, 64u64)
+        let r: Result<f64, Error> = try { .Ok(eval(raw, 8192.0)?) } catch { e => .Err(e) }
+        if r is .Ok(_) { assert r is .Ok(_) } else { assert r is .Err(_) }
+        let sz: Result<Option<u64>, Error> = try { .Ok(parse_optional_size(raw)?) } catch { e => .Err(e) }
+        let _ = sz
+        let path: str = fuzz_text(mut t, path_alpha, 48u64)
+        assert unit_name_from_path(path, ".mount").ends_with(".mount")
+        let comp: str = fuzz_text(mut t, comp_alpha, 48u64)
+        for a in split_algorithms(comp) { assert a.algo.len() > 0u64 }
+    }
+}
+
+test "fuzz: tape-driven zram config text never traps" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/proc")?
+        std.sys.Fs.make_dir_all("/r/etc/systemd")?
+        std.sys.write_text("/r/proc/meminfo", "MemTotal: 8388608 kB\n")?
+        std.sys.write_text("/r/proc/cmdline", "")?
+        let alphabet: str = "[]zram0123456789=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_./ \t\n%()#;:+,"
+        for _ in 0..8u64 {
+            let config: str = fuzz_text(mut t, alphabet, 200u64)
+            std.sys.write_text("/r/etc/systemd/zram-generator.conf", config)?
+            let r: Result<Vec<Device>, Error> = try { .Ok(load_all("/r", false)?) } catch { e => .Err(e) }
+            if r is .Ok(ds) {
+                for d in ds {
+                    let _ = split_algorithms(d.compression)
+                    let _ = effective_fs_type(d)
+                    let _ = is_swap(d)
+                }
+            } else {
+                assert r is .Err(_)
+            }
+        }
+    }
+}
+test "fuzz: tape-driven config parser never traps" (seed: u64, mut t: std.Tape) {
+    let alphabet: str = "[]zram0123456789=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_./ \t\n%()#;:+,"
+    let checked: u64 = 0u64
+    for _ in 0..16u64 {
+        let text: str = fuzz_text(mut t, alphabet, 240u64)
+        let devices: Vec<Device> = []
+        let r: Result<(), Error> = try { parse_into(mut devices, text)?; .Ok(()) } catch { e => .Err(e) }
+        if r is .Ok(_) {
+            for d in devices {
+                let _ = split_algorithms(d.compression)
+                let _ = effective_fs_type(d)
+                let _ = is_swap(d)
+            }
+        } else {
+            assert r is .Err(_)
+        }
+        checked += 1u64
+    }
+    assert checked == 16u64
+}

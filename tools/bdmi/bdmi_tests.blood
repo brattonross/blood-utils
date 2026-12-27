@@ -1,0 +1,54 @@
+namespace bdmi
+
+test "field lookup finds dmidecode-compatible names" {
+    assert field_by_name("system-manufacturer") is .Some(_)
+    assert field_by_name("bios-version") is .Some(_)
+    assert field_by_name("does-not-exist") is .None
+    assert path_for("sys_vendor") == "/sys/class/dmi/id/sys_vendor"
+}
+
+test "chassis types map to names and preserve unknown values" {
+    assert chassis_type_name("3") == "Desktop"
+    assert chassis_type_name("10") == "Notebook"
+    assert chassis_type_name("23") == "Rack Mount Chassis"
+    assert chassis_type_name("36") == "Stick PC"
+    assert chassis_type_name("999") == "999"
+    assert chassis_type_name("desktop") == "desktop"
+}
+
+test "read_field reads a sysfs value and trims newlines" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sys/class/dmi/id")?
+        std.sys.write_text("/sys/class/dmi/id/sys_vendor", "Test Vendor\n")?
+        let v: Option<str> = read_field(Field { name: "system-manufacturer", file: "sys_vendor" })
+        assert v is .Some("Test Vendor")
+    }
+}
+
+test "read_field returns none for missing sysfs files" {
+    provide { std.sys.MemFs } {
+        let v: Option<str> = read_field(Field { name: "system-manufacturer", file: "sys_vendor" })
+        assert v is .None
+    }
+}
+priv fn fuzz_text(mut t: std.Tape) -> str {
+    let alphabet: str = "abcXYZ012-_ .:/%"
+    let n: u64 = t.pick(48u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4u64)
+    for _ in 0..n { b.push_byte(alphabet.byte(t.pick(alphabet.len()))) }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "fuzz: field names and chassis codes never trap" (seed: u64, mut t: std.Tape) {
+    for _ in 0..16u64 {
+        let raw: str = fuzz_text(mut t)
+        let f: Option<Field> = field_by_name(raw)
+        if f is .Some(field) {
+            assert field.name == raw
+            assert path_for(field.file).starts_with("/sys/class/dmi/id/")
+        }
+        let _ = chassis_type_name(raw)
+        assert path_for(raw).starts_with("/sys/class/dmi/id/")
+    }
+    assert field_by_name("") is .None
+}

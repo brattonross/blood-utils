@@ -1,0 +1,190 @@
+namespace bpac
+
+pub struct Error {
+    pub message: str,
+}
+
+pub struct Record {
+    pub name: str = "",
+    pub version: str = "",
+    pub depends: Vec<str> = [],
+    pub provides: Vec<str> = [],
+}
+
+pub struct Db {
+    pub records: Vec<Record> = [],
+    pub by_name: std.Map<str, u64> = std.Map.new<str, u64>(),
+}
+
+pub struct Resolved {
+    pub name: str = "",
+    pub tree_label: str = "",
+    pub linear_label: str = "",
+}
+
+pub struct RevNode {
+    pub name: str = "",
+    pub dependents: Vec<str> = [],
+}
+
+pub fn spec_base(spec: str) -> str {
+    parse_spec(spec).base
+}
+
+pub fn parse_desc(text: str) -> Record {
+    let rec: Record = Record {}
+    let section: str = ""
+    for line in text.lines() {
+        if line.len() == 0u64 {
+            section = ""
+        } else if line.starts_with("%") && line.ends_with("%") && line.len() >= 2u64 {
+            section = line[1..line.len() - 1u64].clone()
+        } else if section == "NAME" {
+            rec.name = line.clone()
+        } else if section == "VERSION" {
+            rec.version = line.clone()
+        } else if section == "DEPENDS" {
+            rec.depends.push(line.clone())
+        } else if section == "PROVIDES" {
+            rec.provides.push(line.clone())
+        }
+    }
+    rec
+}
+
+pub fn Db.open(root: str) -> Db needs { std.sys.Fs } fails { Error } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(root)?
+    } catch {
+        std.sys.IoError { .. } => fail Error { message: "cannot read package database at ${root}" },
+    }
+    let dirs: Vec<str> = Vec.with_capacity(entries.len())
+    for e in entries {
+        if e.kind is std.sys.FileKind.Dir { dirs.push(e.name.clone()) }
+    }
+    dirs.sort()
+    let db: Db = Db {}
+    for d in dirs {
+        let desc_path: str = std.path.join(root, "${d}/desc")
+        let text: str = try {
+            std.sys.Fs.read_text(desc_path)?
+        } catch {
+            std.sys.IoError { .. } => continue,
+            std.Malformed { .. } => continue,
+        }
+        let rec: Record = parse_desc(text)
+        if rec.name.len() == 0u64 { continue }
+        db.records.push(move rec)
+    }
+    db.records.sort_by(|a: Record, b: Record| -> std.Ordering { a.name.cmp(b.name) })
+    for idx in 0..db.records.len() {
+        let name: str = db.records[idx].name.clone()
+        db.by_name.insert(name, idx)
+    }
+    db
+}
+
+pub fn Db.resolve(db: Db, spec: str) -> Option<Resolved> {
+    let base: str = spec_base(spec)
+    if base.len() == 0u64 { return .None }
+    match db.by_name.get_cloned_str(base) {
+        .Some(idx) => {
+            let rec: Record = db.records[idx]
+            .Some(Resolved {
+                name: rec.name.clone(),
+                tree_label: spec.clone(),
+                linear_label: spec.clone(),
+            })
+        },
+        .None => {
+            for i in 0..db.records.len() {
+                if dep_matches_package(db.records[i], spec) {
+                    let rec: Record = db.records[i]
+                    return .Some(Resolved {
+                        name: rec.name.clone(),
+                        tree_label: "${rec.name} provides ${spec}",
+                        linear_label: spec.clone(),
+                    })
+                }
+            }
+            .None
+        },
+    }
+}
+
+pub fn Db.index_of(db: Db, name: str) -> Option<u64> {
+    db.by_name.get_cloned_str(name)
+}
+
+fn has_version_op(spec: str) -> bool {
+    for i in 0..spec.len() {
+        let b: u8 = spec.byte(i)
+        if b == '<' || b == '>' || b == '=' { return true }
+    }
+    false
+}
+
+fn add_alias(mut aliases: std.Map<str, Vec<u64>>, key: str, idx: u64) {
+    match aliases.get_cloned_str(key) {
+        .Some(v) => {
+            v.push(idx)
+            aliases.insert(key.clone(), move v)
+        },
+        .None => {
+            let v: Vec<u64> = []
+            v.push(idx)
+            aliases.insert(key.clone(), move v)
+        },
+    }
+}
+
+fn dep_matches_package(rec: Record, dep: str) -> bool {
+    let d: Spec = parse_spec(dep)
+    if rec.name == d.base {
+        if d.op.len() == 0u64 { return true }
+        return spec_satisfied(rec.version, d.op, d.version)
+    }
+    for p in rec.provides {
+        let ps: Spec = parse_spec(p)
+        if ps.base != d.base { continue }
+        if d.op.len() == 0u64 { return true }
+        if ps.op.len() == 0u64 { continue }
+        let ver: str = if ps.op == "=" { ps.version } else { ps.version }
+        if spec_satisfied(ver, d.op, d.version) { return true }
+    }
+    false
+}
+
+pub fn build_reverse(db: Db) -> Vec<RevNode> {
+    let revs: Vec<RevNode> = Vec.with_capacity(db.records.len())
+    for i in 0..db.records.len() {
+        revs.push(RevNode { name: db.records[i].name.clone(), dependents: [] })
+    }
+    let aliases: std.Map<str, Vec<u64>> = std.Map.new<str, Vec<u64>>()
+    for i in 0..db.records.len() {
+        add_alias(mut aliases, db.records[i].name.clone(), i)
+        for p in db.records[i].provides {
+            let b: str = spec_base(p)
+            if b.len() > 0u64 { add_alias(mut aliases, b, i) }
+        }
+    }
+    for i in 0..db.records.len() {
+        let rec: Record = db.records[i]
+        for dep in rec.depends {
+            let base: str = spec_base(dep)
+            let candidates: Vec<u64> = match aliases.get_cloned_str(base) {
+                .Some(v) => v,
+                .None => [],
+            }
+            for ci in candidates {
+                if !dep_matches_package(db.records[ci], dep) { continue }
+                let already: bool = false
+                for d in revs[ci].dependents {
+                    if d == rec.name { already = true }
+                }
+                if !already { revs[ci].dependents.push(rec.name.clone()) }
+            }
+        }
+    }
+    revs
+}

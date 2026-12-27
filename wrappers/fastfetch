@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$#" -eq 0 ]; then
+    exec "$HOME/.local/bin/bfetch"
+fi
+exec /usr/bin/fastfetch "$@"

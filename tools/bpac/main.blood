@@ -1,0 +1,209 @@
+namespace bpac
+
+pub const VERSION_TRIPLE: str = "0.1.0"
+pub const VERSION: str = "bpac ${VERSION_TRIPLE}"
+
+pub const HELP: str = "bpac ${VERSION_TRIPLE} — fast package dependency tools
+
+usage: bpac tree [options] <package>
+       bpac updates [options]
+       bpac vercmp <ver1> <ver2>
+       bpac --version
+
+tree options:
+  -a, --ascii          use ASCII tree characters
+  -d, --depth N        limit recursion depth (-1 for unlimited)
+  -l, --linear         linear output
+  -r, --reverse        list packages that depend on the named package
+  -u, --unique         show each package once (implies -l)
+  -b, --dbpath PATH    alternate pacman database root
+updates options:
+      --sync-dir PATH  pacman sync database directory
+      --config PATH    pacman configuration file
+  -h, --help           show this help
+  -v, --version        show the version
+"
+
+pub struct Cli {
+    pub command: str = "",
+    pub ascii: bool = false,
+    pub linear: bool = false,
+    pub unique: bool = false,
+    pub reverse: bool = false,
+    pub depth: i64 = -1i64,
+    pub dbpath: str = "/var/lib/pacman/local",
+    pub sync_dir: str = "/var/lib/pacman/sync",
+    pub config_path: str = "/etc/pacman.conf",
+    pub package: str = "",
+    pub help: bool = false,
+    pub version: bool = false,
+    pub error: Option<str> = .None,
+}
+
+pub fn parse_cli(words: [str]) -> Cli {
+    let c: Cli = Cli {}
+    let i: u64 = 0u64
+    while i < words.len() {
+        let a: str = words[i]
+        if c.command.len() == 0u64 && !a.starts_with("-") {
+            c.command = a.clone()
+        } else if a == "-h" || a == "--help" {
+            c.help = true
+        } else if a == "-v" || a == "-V" || a == "--version" {
+            c.version = true
+        } else if a == "-a" || a == "--ascii" {
+            c.ascii = true
+        } else if a == "-l" || a == "--linear" {
+            c.linear = true
+        } else if a == "-u" || a == "--unique" {
+            c.unique = true
+            c.linear = true
+        } else if a == "-r" || a == "--reverse" {
+            c.reverse = true
+        } else if a == "-c" || a == "--color" {
+            ()
+        } else if a == "-d" || a == "--depth" {
+            i += 1u64
+            if i >= words.len() {
+                c.error = .Some("${a} needs a number")
+                break
+            }
+            let v: Option<i64> = try { .Some(std.num.parse_i64(words[i])?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if v is .Some(d) { c.depth = d } else { c.error = .Some("${a} needs a number"); break }
+        } else if a.starts_with("--depth=") {
+            let s: str = a[8..a.len()]
+            let v: Option<i64> = try { .Some(std.num.parse_i64(s)?) } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if v is .Some(d) { c.depth = d } else { c.error = .Some("--depth needs a number"); break }
+        } else if a == "-b" || a == "--dbpath" {
+            i += 1u64
+            if i >= words.len() {
+                c.error = .Some("${a} needs a path")
+                break
+            }
+            c.dbpath = words[i].clone()
+        } else if a.starts_with("--dbpath=") {
+            c.dbpath = a[9..a.len()].clone()
+        } else if a == "--sync-dir" {
+            i += 1u64
+            if i >= words.len() { c.error = .Some("--sync-dir needs a path"); break }
+            c.sync_dir = words[i].clone()
+        } else if a.starts_with("--sync-dir=") {
+            c.sync_dir = a[11..a.len()].clone()
+        } else if a == "--config" {
+            i += 1u64
+            if i >= words.len() { c.error = .Some("--config needs a path"); break }
+            c.config_path = words[i].clone()
+        } else if a.starts_with("--config=") {
+            c.config_path = a[9..a.len()].clone()
+        } else if a.starts_with("--") && a.len() == 2u64 {
+            ()
+        } else if a.starts_with("-") {
+            c.error = .Some("unknown option: ${a}")
+            break
+        } else if c.package.len() == 0u64 {
+            c.package = a.clone()
+        } else {
+            c.error = .Some("too many package names")
+            break
+        }
+        i += 1u64
+    }
+    c
+}
+
+fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}
+
+fn run_tree(c: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let opened: Result<Db, Error> = try { .Ok(Db.open(c.dbpath)?) } catch { e => .Err(e) }
+    let db: Db = match opened {
+        .Ok(v) => v,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("bpac: ${e.message}")
+            return 1u8
+        },
+    }
+    let root: Resolved = match Db.resolve(db, c.package) {
+        .Some(r) => r,
+        .None => {
+            std.sys.Stdio.eprintln("bpac: package '${c.package}' was not found")
+            return 1u8
+        },
+    }
+    let opts: Options = Options {
+        ascii: c.ascii,
+        linear: c.linear,
+        unique: c.unique,
+        depth: c.depth,
+        reverse: c.reverse,
+    }
+    let out: str = render(db, opts, root)
+    write_stdout(out)
+}
+
+fn run_updates(c: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let updates_result: Result<Vec<Update>, Error> = try { .Ok(find_updates(c.dbpath, c.sync_dir, c.config_path)?) } catch { e => .Err(e) }
+    let updates: Vec<Update> = match updates_result {
+        .Ok(v) => v,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("bpac: ${e.message}")
+            return 1u8
+        },
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    for u in updates {
+        out.push_str("${u.name} ${u.old_version} -> ${u.new_version}\n")
+    }
+    write_stdout(std.text.from_utf8_lossy(out.view_of()))
+}
+
+fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if words.len() == 3u64 && words[0] == "vercmp" {
+        let r: i64 = vercmp(words[1], words[2])
+        return write_stdout("${r}\n")
+    }
+    let c: Cli = parse_cli(words.view_of())
+    if c.error is .Some(msg) {
+        std.sys.Stdio.eprintln("bpac: ${msg}")
+        std.sys.Stdio.eprintln("try 'bpac --help'")
+        return 2u8
+    }
+    if c.help { return write_stdout(HELP) }
+    if c.version { return write_stdout("${VERSION}\n") }
+    if c.command == "tree" {
+        if c.package.len() == 0u64 {
+            std.sys.Stdio.eprintln("bpac: tree needs a package name")
+            return 2u8
+        }
+        return run_tree(c)
+    }
+    if c.command == "updates" {
+        return run_updates(c)
+    }
+    if c.command.len() == 0u64 {
+        std.sys.Stdio.eprintln("bpac: missing command")
+        std.sys.Stdio.eprintln("try 'bpac --help'")
+        return 2u8
+    }
+    std.sys.Stdio.eprintln("bpac: unknown command: ${c.command}")
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let words: Vec<str> = std.os.args()
+        run(words)
+    }
+}

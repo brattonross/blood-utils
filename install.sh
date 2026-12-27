@@ -3,8 +3,15 @@ set -eu
 cd "$(dirname "$0")"
 BINDIR=${BINDIR:-$HOME/.local/bin}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/blood-utils-install.XXXXXX")
-cleanup() { rm -rf "$tmp"; }
-trap cleanup EXIT INT TERM
+cleanup() {
+    status=$?
+    trap - EXIT INT TERM
+    rm -rf -- "$tmp"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 OUTDIR="$tmp" ./build.sh
 mkdir -p "$BINDIR"
 for name in barchive bdirenv bdmi beza bfetch bfm bfw bget bload bman bpac bsmart btimer btldr btorrent bview findcompat grepcompat bcd; do

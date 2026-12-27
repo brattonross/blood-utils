@@ -3,6 +3,10 @@ namespace bdmi
 test "field lookup finds dmidecode-compatible names" {
     assert field_by_name("system-manufacturer") is .Some(_)
     assert field_by_name("bios-version") is .Some(_)
+    match field_by_name("bios-revision") {
+        .Some(f) => assert f.file == "bios_release",
+        .None => assert false,
+    }
     assert field_by_name("does-not-exist") is .None
     assert path_for("sys_vendor") == "/sys/class/dmi/id/sys_vendor"
 }
@@ -22,6 +26,9 @@ test "read_field reads a sysfs value and trims newlines" {
         std.sys.write_text("/sys/class/dmi/id/sys_vendor", "Test Vendor\n")?
         let v: Option<str> = read_field(Field { name: "system-manufacturer", file: "sys_vendor" })
         assert v is .Some("Test Vendor")
+        std.sys.write_text("/sys/class/dmi/id/bios_release", "5.17\n")?
+        let rev: Option<str> = read_field(Field { name: "bios-revision", file: "bios_release" })
+        assert rev is .Some("5.17")
     }
 }
 

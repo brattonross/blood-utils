@@ -16,6 +16,7 @@ options:
 
 pub struct Options {
     pub spec: str = "",
+    pub has_spec: bool = false,
     pub help: bool = false,
     pub version: bool = false,
     pub error: Option<str> = .None,
@@ -33,8 +34,9 @@ pub fn parse_options(words: [str]) -> Options {
         } else if a.starts_with("-") && a.len() > 1u64 {
             o.error = .Some("unknown option: ${a}")
             break
-        } else if o.spec.len() == 0u64 {
+        } else if !o.has_spec {
             o.spec = a.clone()
+            o.has_spec = true
         } else {
             o.spec.push(" ")
             o.spec.push(a)
@@ -143,7 +145,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
     }
     if o.help { return write_stdout(HELP) }
     if o.version { return write_stdout("${VERSION}\n") }
-    let duration: Option<u64> = if o.spec.len() == 0u64 {
+    let duration: Option<u64> = if !o.has_spec {
         .None
     } else {
         match parse_duration(o.spec) {

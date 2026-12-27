@@ -2,6 +2,21 @@
 self=$0
 case $self in
     */*) here=${self%/*} ;;
-    *) here=$HOME/.local/bin ;;
+    *)
+        self=$(command -v "$self" 2>/dev/null) || self=$0
+        case $self in
+            */*) here=${self%/*} ;;
+            *) here= ;;
+        esac
+        ;;
 esac
-exec "$here/bcd" "$@"
+if [ -n "$here" ] && [ -x "$here/bcd" ]; then
+    bcd=$here/bcd
+else
+    bcd=$(command -v bcd 2>/dev/null) || bcd=
+fi
+if [ -z "$bcd" ]; then
+    printf '%s: bcd: command not found\n' "$0" >&2
+    exit 127
+fi
+exec "$bcd" "$@"

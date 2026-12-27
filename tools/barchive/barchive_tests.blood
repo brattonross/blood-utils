@@ -357,3 +357,202 @@ test "tar extraction restores directory modes after extracting children" {
         assert std.sys.Fs.read_text("$dst/priv/a.txt")? == "hello"
     }
 }
+
+test "tar verbose listing prefixes entries with GNU-style type and mode" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        let fh: tar.Header = tar.Header.file("a.txt", 5u64)
+        fh.mode = 493u32
+        w.write_entry(fh, b"hello", mut out)?
+        w.write_entry(tar.Header.dir("sub"), b"", mut out)?
+        w.write_entry(tar.Header.symlink("link", "a.txt"), b"", mut out)?
+        w.finish(mut out)?
+        std.sys.Stdio.Capture.clear_stdout()
+        list_tar(out, "a.tar", 0u64, Vec.new<str>().view_of(), true)?
+        let listed: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let lines: Vec<str> = listed.lines()
+        assert lines.len() == 3u64
+        assert lines[0].starts_with("-rwxr-xr-x ")
+        assert lines[0].ends_with(" a.txt")
+        assert lines[1].starts_with("drwxr-xr-x ")
+        assert lines[1].ends_with(" sub")
+        assert lines[2].starts_with("lrwxrwxrwx ")
+        assert lines[2].ends_with(" link -> a.txt")
+    }
+}
+
+test "tar extraction refuses directory entries through final symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-dirlink")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let outside: str = "$root/outside"
+        let dst: str = "$root/dst"
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.make_dir_all(dst)?
+        let before: std.sys.CStat = std.os.lstat(outside)?
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        let h: tar.Header = tar.Header { path: "sub", kind: .Directory, mode: 448u32, mtime: 1_600_000_000i64 }
+        w.write_entry(h, b"", mut out)?
+        w.finish(mut out)?
+        std.sys.Fs.symlink("../outside", "$dst/sub")?
+        let bad: Option<Fault> = try { extract_tar(out, "evil.tar", TarOpts { directory: dst.clone() })?; Option.None } catch { f => Option.Some(f) }
+        assert bad is .Some(Fault.Fail { .. })
+        let after: std.sys.CStat = std.os.lstat(outside)?
+        assert (std.sys.stat_mode(before) & 4095u16) == (std.sys.stat_mode(after) & 4095u16)
+        assert std.sys.stat_mtime(before).sec == std.sys.stat_mtime(after).sec
+    }
+}
+
+test "zip extraction restores stored directory modes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-zipmode")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let src: str = "$root/src"
+        let pdir: str = "$src/priv"
+        std.sys.Fs.make_dir_all(pdir)?
+        std.sys.write_text("$pdir/a.txt", "hi")?
+        let fd: std.os.Fd = std.os.open(pdir, std.os.O_RDONLY, 0u32)?
+        let mode_err: Option<std.sys.IoError> = try { std.sys.set_file_mode(fd, 448u32)?; Option.None } catch { e => Option.Some(e) }
+        std.sys.Fs.close_quiet(move fd)
+        assert mode_err.is_none()
+        let co: ZipCreateOpts = ZipCreateOpts { archive: "$root/out.zip", directory: src, recursive: true, members: words(["."]) }
+        create_zip(co)?
+        let ext: str = "$root/ext"
+        extract_zip(std.sys.Fs.read("$root/out.zip")?, ZipOpts { directory: ext.clone() })?
+        let st: std.sys.CStat = std.os.lstat("$ext/priv")?
+        assert (std.sys.stat_mode(st) & 4095u16) == 448u16
+        assert std.sys.Fs.read_text("$ext/priv/a.txt")? == "hi"
+    }
+}
+
+test "archive creation sanitizes absolute member paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-abs")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let abs: str = "$root/source.txt"
+        std.sys.write_text(abs, "abs")?
+        assert sanitize_arc(abs)? == "${abs[1u64..abs.len]}"
+        create_zip(ZipCreateOpts { archive: "$root/abs.zip", members: words([abs.clone()]) })?
+        let ext: str = "$root/ext"
+        extract_zip(std.sys.Fs.read("$root/abs.zip")?, ZipOpts { directory: ext.clone() })?
+        assert std.sys.Fs.read_text("$ext/${abs[1u64..abs.len]}")? == "abs"
+        create_tar(TarOpts { mode: .Some(.Create), archive: "$root/abs.tar", members: words([abs.clone()]) })?
+        let tex: str = "$root/tex"
+        extract_tar(std.sys.Fs.read("$root/abs.tar")?, "abs.tar", TarOpts { directory: tex.clone() })?
+        assert std.sys.Fs.read_text("$tex/${abs[1u64..abs.len]}")? == "abs"
+    }
+}
+
+test "archive creation skips its own output archive" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-self")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.write_text("$root/a.txt", "new")?
+        std.sys.write_text("$root/self.zip", "old")?
+        create_zip(ZipCreateOpts { archive: "$root/self.zip", directory: root.clone(), recursive: true, members: words(["."]) })?
+        std.sys.Stdio.Capture.clear_stdout()
+        list_zip(std.sys.Fs.read("$root/self.zip")?, 0u64, Vec.new<str>().view_of())?
+        let zlisted: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert zlisted.lines().contains("a.txt")
+        assert !zlisted.contains("self.zip")
+        std.sys.write_text("$root/self.tar", "old")?
+        create_tar(TarOpts { mode: .Some(.Create), archive: "$root/self.tar", directory: root.clone(), members: words(["."]) })?
+        std.sys.Stdio.Capture.clear_stdout()
+        list_tar(std.sys.Fs.read("$root/self.tar")?, "self.tar", 0u64, Vec.new<str>().view_of(), false)?
+        let tlisted: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert tlisted.lines().contains("a.txt")
+        assert !tlisted.contains("self.tar")
+    }
+}
+
+test "tar listing and extraction reject unmatched requested members" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        w.write_entry(tar.Header.file("a.txt", 1u64), b"x", mut out)?
+        w.finish(mut out)?
+        let list_bad: Option<Fault> = try { list_tar(out, "a.tar", 0u64, words(["nope"]), false)?; Option.None } catch { f => Option.Some(f) }
+        assert list_bad is .Some(Fault.Usage { .. })
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-missing")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let ext_bad: Option<Fault> = try { extract_tar(out, "a.tar", TarOpts { directory: root.clone(), members: words(["nope"]) })?; Option.None } catch { f => Option.Some(f) }
+        assert ext_bad is .Some(Fault.Usage { .. })
+        let ar: zip.Archive = zip.Archive.new()
+        ar.put("a.txt", b"x", zip.Method.Stored)?
+        let zdata: Vec<u8> = zip.Archive.to_bytes(ar)
+        let zlist_bad: Option<Fault> = try { list_zip(zdata, 0u64, words(["nope"]))?; Option.None } catch { f => Option.Some(f) }
+        assert zlist_bad is .Some(Fault.Usage { .. })
+        let ztest_bad: Option<Fault> = try { test_zip(zdata, 0u64, words(["nope"]))?; Option.None } catch { f => Option.Some(f) }
+        assert ztest_bad is .Some(Fault.Usage { .. })
+    }
+}
+
+test "tar lists and extracts archives with duplicate paths" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.with_options(tar.Options { validate_paths: false })
+        w.write_entry(tar.Header.file("dup.txt", 3u64), b"one", mut out)?
+        w.write_entry(tar.Header.file("dup.txt", 3u64), b"two", mut out)?
+        w.finish(mut out)?
+        std.sys.Stdio.Capture.clear_stdout()
+        list_tar(out, "dup.tar", 0u64, Vec.new<str>().view_of(), false)?
+        let listed: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert listed.lines().len() == 2u64
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-dup")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        extract_tar(out, "dup.tar", TarOpts { directory: root.clone() })?
+        assert std.sys.Fs.read_text("$root/dup.txt")? == "two"
+    }
+}
+
+test "tar verbose listing renders special modes and hardlink wording" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let out: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        let fh: tar.Header = tar.Header.file("f.txt", 3u64)
+        fh.mode = 2541u32
+        w.write_entry(fh, b"one", mut out)?
+        let hh: tar.Header = tar.Header.hardlink("hard.txt", "f.txt")
+        hh.mode = 2541u32
+        w.write_entry(hh, b"", mut out)?
+        w.finish(mut out)?
+        std.sys.Stdio.Capture.clear_stdout()
+        list_tar(out, "m.tar", 0u64, Vec.new<str>().view_of(), true)?
+        let lines: Vec<str> = (std.sys.Stdio.Capture.stdout_text() ?? "").lines()
+        assert lines[0].starts_with("-rwsr-xr-x ")
+        assert lines[1].starts_with("hrwsr-xr-x ")
+        assert lines[1].ends_with(" hard.txt link to f.txt")
+    }
+}
+
+test "tar verbose creation and extraction write member names to stdout" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc, XzSys } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("barchive-verbose")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.write_text("$root/a.txt", "hello")?
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        create_tar(TarOpts { mode: .Some(.Create), archive: "$root/v.tar", directory: root.clone(), verbose: true, members: words(["a.txt"]) })?
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let err: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert out.contains("a.txt") && out.ends_with("\n")
+        assert err == ""
+        let ext: str = "$root/ext"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        extract_tar(std.sys.Fs.read("$root/v.tar")?, "v.tar", TarOpts { directory: ext.clone(), verbose: true })?
+        let xout: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let xerr: str = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert xout.contains("a.txt") && xout.ends_with("\n")
+        assert xerr == ""
+    }
+}

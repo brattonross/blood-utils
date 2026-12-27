@@ -44,15 +44,27 @@ priv fn resolve_lexical(cwd: str, path: str) -> str {
     std.path.normalize(joined)
 }
 
-priv fn resolve_query_path(value: Option<str>) -> Option<str> needs { std.os.Libc } fails { Fault } {
+priv fn resolve_query_path(value: Option<str>) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
     match value {
         Option.Some { value: path } => {
-            if std.path.is_abs(path) {
-                Option.Some { value: std.path.normalize(path) }
+            let lexical: str = if std.path.is_abs(path) {
+                std.path.normalize(path)
             } else {
                 let cwd: str = current_cwd()?
-                Option.Some { value: resolve_lexical(cwd, path) }
+                resolve_lexical(cwd, path)
             }
+            if env_flag("BCD_RESOLVE_SYMLINKS") {
+                let resolved: Option<str> = try {
+                    Option.Some { value: std.sys.Fs.resolve(lexical)? }
+                } catch {
+                    std.sys.IoError { .. } => Option.None,
+                }
+                return match resolved {
+                    Option.Some { value: canonical } => Option.Some { value: canonical },
+                    Option.None => Option.Some { value: lexical },
+                }
+            }
+            Option.Some { value: lexical }
         },
         Option.None => Option.None,
     }

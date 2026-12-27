@@ -146,10 +146,11 @@ priv fn run_add(paths: Vec<str>, score_opt: Option<f64>, now: u64) needs { std.s
     }
 }
 
-priv fn run_remove_locked(paths: [str], db_path: str) needs { std.sys.Fs, std.os.Libc } fails { Fault } {
+priv fn run_remove_locked(paths: [str], db_path: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Fault } {
     let entries: Vec<Entry> = load_db(db_path)?
     let dirty: bool = false
     let cwd: str = current_cwd()?
+    let resolve_symlinks: bool = env_flag("BCD_RESOLVE_SYMLINKS")
     for p in paths {
         if remove_entry(mut entries, p) {
             dirty = true
@@ -158,9 +159,25 @@ priv fn run_remove_locked(paths: [str], db_path: str) needs { std.sys.Fs, std.os
         let abs: str = resolve_lexical(cwd, p)
         if remove_entry(mut entries, abs) {
             dirty = true
-        } else {
-            fail Fault.NotInDb { path: p.clone() }
+            continue
         }
+        if resolve_symlinks {
+            let resolved: Option<str> = try {
+                Option.Some { value: std.sys.Fs.resolve(abs)? }
+            } catch {
+                std.sys.IoError { .. } => Option.None,
+            }
+            match resolved {
+                Option.Some { value: canonical } => {
+                    if remove_entry(mut entries, canonical) {
+                        dirty = true
+                        continue
+                    }
+                },
+                Option.None => (),
+            }
+        }
+        fail Fault.NotInDb { path: p.clone() }
     }
     if dirty {
         save_db(db_path, entries)?
@@ -239,7 +256,24 @@ priv fn run_prune(dry_run: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
 }
 
 priv fn doctor_locked(repair: bool, db_path: str) -> str needs { std.sys.Fs } fails { Fault } {
-    let raw: str = read_db_raw(db_path)?
+    let raw_bytes: Vec<u8> = read_db_raw(db_path)?
+    let valid_utf8: bool = try {
+        std.bytes.validate_utf8(raw_bytes.view_of())?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+    if !valid_utf8 {
+        if !repair { fail Fault.Malformed { msg: "invalid UTF-8 in database" } }
+        let salvage: SalvageDb = salvage_db_bytes(raw_bytes.view_of())
+        let kept: u64 = salvage.entries.len()
+        let dropped: u64 = salvage.dropped
+        let backup: str = "$db_path.bak"
+        write_db_backup(backup, raw_bytes.view_of())?
+        save_db(db_path, salvage.entries)?
+        return "repaired: $kept entries kept, $dropped malformed lines dropped; backup: $backup"
+    }
+    let raw: str = std.text.from_utf8_lossy(raw_bytes.view_of())
     let text: str = strip_bom(raw)
     let parsed: Result<Vec<Entry>, Fault> = try {
         Result.Ok { value: parse_db(text)? }
@@ -254,7 +288,7 @@ priv fn doctor_locked(repair: bool, db_path: str) -> str needs { std.sys.Fs } fa
             let kept: u64 = salvage.entries.len()
             let dropped: u64 = salvage.dropped
             let backup: str = "$db_path.bak"
-            write_db_backup(backup, raw)?
+            write_db_backup(backup, raw_bytes.view_of())?
             save_db(db_path, salvage.entries)?
             "repaired: $kept entries kept, $dropped malformed lines dropped; backup: $backup"
         },

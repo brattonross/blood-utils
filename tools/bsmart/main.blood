@@ -142,6 +142,7 @@ priv fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
 fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let scan: bool = false
     let selected: str = ""
+    let have_selected: bool = false
     let i: u64 = 0u64
     while i < words.len() {
         let a: str = words[i]
@@ -151,13 +152,18 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         else if a.starts_with("-") {
             std.sys.Stdio.eprintln("bsmart: unknown option: ${a}")
             return 2u8
-        } else if selected.len() == 0u64 {
+        } else if !have_selected {
             selected = a.clone()
+            have_selected = true
         } else {
             std.sys.Stdio.eprintln("bsmart: too many arguments")
             return 2u8
         }
         i += 1u64
+    }
+    if scan && have_selected {
+        std.sys.Stdio.eprintln("bsmart: --scan cannot be combined with a device")
+        return 2u8
     }
     let devices: Vec<Device> = scan_devices()
     if scan {
@@ -168,7 +174,7 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
         return write_stdout(out)
     }
-    if selected.len() > 0u64 {
+    if have_selected {
         let want: str = if selected.starts_with("/dev/") { selected[5..selected.len()] } else { selected }
         for d in devices {
             if d.name == want { return write_stdout(format_device(d)) }

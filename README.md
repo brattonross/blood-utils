@@ -51,14 +51,32 @@ tool benchmark whose reference binary is installed (bcd needs `BBENCH`,
 `install.sh` to use Thorn with the pinned compiler. `bcd` builds `bcd`:
 `blood build bcd.main -o bcd`.
 
-The compatibility wrappers forward historical command names (`man`, `yazi`, `tldr`,
-`dmidecode`, `pactree`, `checkupdates`, `vercmp`, `fastfetch`, `qs ipc call`, and the old
-`tf` jumper name) to the Blood tools and fall back to the system commands for unsupported
-flags.
+The compatibility wrappers resolve sibling Blood binaries from the wrapper's own directory
+(falling back to `PATH`) and resolve system fallbacks from `PATH` and the standard system
+locations. They forward historical command names (`man`, `yazi`, `tldr`, `dmidecode`,
+`pactree`, `checkupdates`, `vercmp`, `fastfetch`, `qs ipc call`, and the old `tf` name) to
+the Blood tools and fall back to the system commands for unsupported invocations:
+
+- `man` only routes simple page lookups and `-w`/`--where` to `bman`; other options, help,
+  version, and unsupported invocation shapes go to system `man`.
+- `yazi` only routes no arguments or an existing directory to `bfm`; files, options, and
+  other arguments go to system `yazi`.
+- `dmidecode` routes `-s`/`--string` (including `--string=FIELD`, `-q` combinations, and
+  attached `-sFIELD`) to `bdmi`, falling back to system `dmidecode` if `bdmi` cannot answer.
+- `tldr` and `pactree` use `btldr`/`bpac` for their supported modes and fall back to the
+  system commands for unsupported flags, help/version, and invalid arity.
+- `checkupdates` only uses `bpac updates` for plain invocations and `--sync-dir`/`--config`;
+  all other flags go to system `checkupdates`. `vercmp` uses `bpac vercmp` only for two
+  non-option version arguments.
+- `fastfetch` with no arguments uses `bfetch`; arguments go to system `fastfetch`.
+- `qs ipc call ...` uses `bshell` from the sibling directory or `PATH` and falls back to
+  system `qs` with the original arguments.
+- The `tf` wrapper forwards `bcd` subcommands; interactive `z`/`tf` jumper functions are
+  provided by the shell setup (`bcd init` and the fish aliases).
 
 ## Requirements
 
-- [Blood](https://github.com/anomalyco/blood) 0.0.24 (or Thorn 0.3+ with `USE_THORN=1`)
+- [Blood](https://github.com/anomalyco/blood) 0.0.25 (or Thorn 0.3+ with `USE_THORN=1`)
 - Clang 16+ for native builds/tests (`BLOOD_CC` overrides the Clang path)
 - `liblzma` development library for `barchive`'s xz FFI
 - `bfd` and `bgrep` on `PATH` for `findcompat`/`grepcompat` and their differential tests
@@ -82,7 +100,7 @@ thorn run -- blood build <tool>.main -o <tool>
 USE_THORN=1 ./check.sh
 ```
 
-[`blood-bin.js`](blood-bin.js) unpacks the Blood 0.0.24 release compiler unchanged and
+[`blood-bin.js`](blood-bin.js) unpacks the Blood 0.0.25 release compiler unchanged and
 wraps it so native builds find Clang in the usual system locations when `BLOOD_CC` is
 unset; set `BLOOD_CC=/path/to/clang` for Nix, mise or other non-standard installs, or use
 `blood test --engine vm` to test without Clang. The registry `blood-bin` recipe is not used

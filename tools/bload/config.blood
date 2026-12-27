@@ -115,6 +115,7 @@ fn apply_key(mut d: Device, key: str, val: str) fails { Error } {
         d.options = val.clone()
     } else if key == "zram-fraction" {
         let f: f64 = parse_f64(val)?
+        if !f.is_finite() { fail Error { message: "${key}=${f} must be finite" } }
         if f < 0.0 { fail Error { message: "${key}=${f} < 0" } }
         d.fraction = .Some(f)
     } else if key == "max-zram-size" {
@@ -173,15 +174,26 @@ fn list_confs(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
     for e in entries {
-        if e.name.ends_with(".conf") && e.kind is std.sys.FileKind.File { out.push(e.name.clone()) }
+        if e.name.ends_with(".conf") && (e.kind is std.sys.FileKind.File || e.kind is std.sys.FileKind.Symlink) {
+            out.push(e.name.clone())
+        }
     }
     out
+}
+
+fn is_null_link(path: str) -> bool needs { std.sys.Fs } {
+    let target: Option<str> = try { .Some(std.sys.Fs.read_link(path)?) } catch { std.sys.IoError { .. } => .None }
+    match target {
+        .Some(t) => t == "/dev/null",
+        .None => false,
+    }
 }
 
 fn locate_fragments(root: str) -> Vec<str> needs { std.sys.Fs } {
     let bases: [str; 4] = ["usr/lib", "usr/local/lib", "etc", "run"]
     let names: Vec<str> = []
     let paths: Vec<str> = []
+    let nulled: Vec<bool> = []
     let main_found: bool = false
     let main_path: str = ""
     let bases_rev_i: i64 = 3i64
@@ -202,11 +214,13 @@ fn locate_fragments(root: str) -> Vec<str> needs { std.sys.Fs } {
         let dir: str = std.path.join(root, "${bases[p]}/systemd/zram-generator.conf.d")
         for name in list_confs(dir) {
             let full: str = std.path.join(dir, name)
+            let masked: bool = is_null_link(full)
             let replaced: bool = false
             let j: u64 = 0u64
             while j < names.len() {
                 if names[j] == name {
                     paths[j] = full.clone()
+                    nulled[j] = masked
                     replaced = true
                     break
                 }
@@ -215,6 +229,7 @@ fn locate_fragments(root: str) -> Vec<str> needs { std.sys.Fs } {
             if !replaced {
                 names.push(name.clone())
                 paths.push(full.clone())
+                nulled.push(masked)
             }
         }
         p += 1u64
@@ -222,7 +237,9 @@ fn locate_fragments(root: str) -> Vec<str> needs { std.sys.Fs } {
     let order: Vec<u64> = Vec.with_capacity(names.len())
     for i in 0..names.len() { order.push(i) }
     order.sort_by(|a: u64, b: u64| -> std.Ordering { names[a].cmp(names[b]) })
-    for oi in order { out.push(paths[oi].clone()) }
+    for oi in order {
+        if !nulled[oi] { out.push(paths[oi].clone()) }
+    }
     out
 }
 
@@ -288,8 +305,13 @@ fn process_size(d: Device, expr_opt: Option<str>, default_mb: f64, label: str, r
         },
         .None => default_mb,
     }
+    if !mb.is_finite() { fail Error { message: "${d.name}: ${label}=${mb} is not finite" } }
     if mb < 0.0 { fail Error { message: "${d.name}: ${label}=${mb} < 0" } }
-    (mb * 1024.0 * 1024.0).to_u64()
+    let bytes: f64 = mb * 1024.0 * 1024.0
+    if !bytes.is_finite() || bytes > std.u64.MAX.to_f64() {
+        fail Error { message: "${d.name}: ${label}=${mb} is too large" }
+    }
+    bytes.to_u64()
 }
 
 fn finish_device(mut d: Device, memtotal_mb: u64) fails { Error } {
@@ -306,9 +328,16 @@ fn finish_device(mut d: Device, memtotal_mb: u64) fails { Error } {
     if d.fraction is .Some(_) || d.max_zram_present {
         let frac: f64 = match d.fraction { .Some(f) => f, .None => 0.5 }
         let max_mb: u64 = match d.max_zram { .Some(v) => v, .None => std.u64.MAX }
-        let mb: u64 = (frac * ram).to_u64()
+        let scaled: f64 = frac * ram
+        if !scaled.is_finite() || scaled > std.u64.MAX.to_f64() {
+            fail Error { message: "${d.name}: zram-fraction size is too large" }
+        }
+        let mb: u64 = scaled.to_u64()
         if mb > max_mb { mb = max_mb }
-        d.disksize = mb * 1024u64 * 1024u64
+        if mb > std.u64.MAX / 1_048_576u64 {
+            fail Error { message: "${d.name}: zram-fraction size is too large" }
+        }
+        d.disksize = mb * 1_048_576u64
     } else {
         let default_mb: f64 = if ram / 2.0 < 4096.0 { ram / 2.0 } else { 4096.0 }
         d.disksize = process_size(d, d.zram_size, default_mb, "zram-size", ram)?

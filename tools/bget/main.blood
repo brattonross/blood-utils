@@ -123,6 +123,14 @@ priv fn write_stdout(bytes: [u8]) -> u8 needs { std.sys.Stdio } {
     }
 }
 
+pub fn fetch_response(req: http.ClientRequest) -> Result<http.ClientResponse, http.ClientError> needs { http.Client } {
+    try {
+        .Ok(http.execute_with_redirects(req, http.RedirectConfig {})?)
+    } catch {
+        e => .Err(e),
+    }
+}
+
 fn download(o: Options) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
     let req: http.ClientRequest = http.ClientRequest.get(o.url)
     if o.timeout_ms > 0u64 {
@@ -130,11 +138,7 @@ fn download(o: Options) -> u8 needs { http.Client, std.sys.Fs, std.sys.Stdio } {
         req = req.with_timeout(http.ClientTimeout { total_ms: o.timeout_ms, ..t })
     }
     req = req.with_max_response_bytes(1_073_741_824u64)
-    let resp_result: Result<http.ClientResponse, http.ClientError> = try {
-        .Ok(http.Client.execute(req)?)
-    } catch {
-        e => .Err(e),
-    }
+    let resp_result: Result<http.ClientResponse, http.ClientError> = fetch_response(req)
     let resp: http.ClientResponse = match resp_result {
         .Ok(r) => r,
         .Err(e) => {

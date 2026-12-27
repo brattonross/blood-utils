@@ -2,6 +2,86 @@
 self=$0
 case $self in
     */*) here=${self%/*} ;;
-    *) here=$HOME/.local/bin ;;
+    *)
+        self=$(command -v "$self" 2>/dev/null) || self=$0
+        case $self in
+            */*) here=${self%/*} ;;
+            *) here= ;;
+        esac
+        ;;
 esac
-exec "$here/bpac" tree "$@"
+find_bin() {
+    _name=$1
+    if [ -n "$here" ] && [ -x "$here/$_name" ]; then
+        printf '%s\n' "$here/$_name"
+        return 0
+    fi
+    command -v "$_name" 2>/dev/null
+}
+run_system() {
+    _tool=$1
+    shift
+    _old_ifs=$IFS
+    IFS=:
+    for _dir in ${PATH:-/usr/bin:/bin}; do
+        [ -n "$_dir" ] || _dir=.
+        _candidate=$_dir/$_tool
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            IFS=$_old_ifs
+            exec "$_candidate" "$@"
+        fi
+    done
+    IFS=$_old_ifs
+    for _candidate in "/usr/bin/$_tool" "/usr/local/bin/$_tool" "/bin/$_tool"; do
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            exec "$_candidate" "$@"
+        fi
+    done
+    printf '%s: %s: command not found\n' "$0" "$_tool" >&2
+    exit 127
+}
+use_bpac() {
+    _pkg_seen=0
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            -a|--ascii|-l|--linear|-r|--reverse|-u|--unique)
+                shift
+                ;;
+            -d|--depth|-b|--dbpath)
+                [ "$#" -ge 2 ] || return 1
+                shift 2
+                ;;
+            --depth=*|--dbpath=*)
+                shift
+                ;;
+            --)
+                shift
+                while [ "$#" -gt 0 ]; do
+                    [ "$_pkg_seen" -eq 0 ] || return 1
+                    _pkg_seen=1
+                    shift
+                done
+                ;;
+            -*)
+                return 1
+                ;;
+            *)
+                [ "$_pkg_seen" -eq 0 ] || return 1
+                _pkg_seen=1
+                shift
+                ;;
+        esac
+    done
+    return 0
+}
+if use_bpac "$@"; then
+    bpac=$(find_bin bpac) || bpac=
+    if [ -n "$bpac" ]; then
+        "$bpac" tree "$@"
+        status=$?
+        if [ "$status" -ne 2 ]; then
+            exit "$status"
+        fi
+    fi
+fi
+run_system pactree "$@"

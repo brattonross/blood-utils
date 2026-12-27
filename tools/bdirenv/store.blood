@@ -66,6 +66,18 @@ pub fn ensure_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoErro
     std.sys.Fs.create_dir_mode(path, 0o700)?
 }
 
+priv fn enforce_private_file_mode(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    let err: Option<std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, 384u32)?
+        Option.None
+    } catch {
+        e => Option.Some(e),
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if err is .Some(e) { fail e }
+}
+
 pub struct AllowStore {
     pub dir: str,
 }
@@ -128,7 +140,9 @@ pub fn allow_file(store: AllowStore, envrc_path: str, content: str) needs { std.
     ensure_private_dir(allows_dir(store))?
     let rec: AllowRecord = AllowRecord { path: envrc_path.clone(), content_hash: hash_text(content) }
     let text: str = encode_allow_record(rec)
-    std.sys.Fs.write(allow_file_path(store, envrc_path), std.bytes.of_str(text))?
+    let path: str = allow_file_path(store, envrc_path)
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+    enforce_private_file_mode(path)?
 }
 
 pub fn disallow_file(store: AllowStore, envrc_path: str) -> bool needs { std.sys.Fs } {
@@ -425,6 +439,7 @@ pub fn save_state(path: str, st: SessionState) needs { std.sys.Fs } fails { std.
     }
     let text: str = encode_state(st)
     std.sys.Fs.write(path, std.bytes.of_str(text))?
+    enforce_private_file_mode(path)?
 }
 
 pub fn remove_state(path: str) -> bool needs { std.sys.Fs } {

@@ -31,6 +31,29 @@ test "port and address helpers" {
     assert port_expr("80,443") == "{ 80, 443 }"
     assert port_expr("1000-2000") == "1000 - 2000"
 }
+test "rejects malformed IP addresses and CIDR prefixes" {
+    assert !valid_addr("deadbeef")
+    assert !valid_addr("999.999.999.999")
+    assert !valid_addr("1.2.3.4/33")
+    assert !valid_addr("1.2.3.4/")
+    assert !valid_addr("1.2.3.4/-1")
+    assert !valid_addr("/24")
+    assert !valid_addr("::::")
+    assert !valid_addr("2001:db8::1/129")
+    assert valid_addr("1.2.3.4/32")
+    assert valid_addr("10.0.0.0/8")
+    assert valid_addr("2001:db8::1/128")
+    assert valid_addr("::1")
+    let bad: Result<Compiled, Error> = try { .Ok(compile_text("allow in tcp from 1.2.3.4/33 port 80\n")?) } catch { e => .Err(e) }
+    assert bad is .Err(_)
+}
+
+test "accepts repeated whitespace and tabs between rule tokens" {
+    let compact: Compiled = compile_text("policy input drop\nallow in tcp from 10.0.0.0/8 port 80\n")?
+    let spaced: Compiled = compile_text("policy   input   drop\nallow\tin\ttcp\tfrom  10.0.0.0/8\tport   80\n")?
+    assert emit(compact) == emit(spaced)
+}
+
 priv fn fuzz_line(mut t: std.Tape) -> str {
     let alphabet: str = "abcXYZ012 .,:/-_#=@[]\"'"
     let n: u64 = t.pick(64u64)

@@ -30,10 +30,19 @@ test "format_time renders mm:ss and h:mm:ss" {
 
 test "parse_options accepts help, version and multi-word duration" {
     let o: Options = parse_options(words(["1h", "5m"]).view_of())
-    assert o.error is .None && o.spec == "1h 5m" && !o.help && !o.version
+    assert o.error is .None && o.spec == "1h 5m" && !o.help && !o.version && o.has_spec
     assert parse_options(words(["--version"]).view_of()).version
     assert parse_options(words(["--help"]).view_of()).help
     assert parse_options(words(["--bogus"]).view_of()).error is .Some(_)
+    assert !parse_options(words([]).view_of()).has_spec
+}
+
+test "explicit empty duration is distinguished from an omitted stopwatch argument" {
+    let o: Options = parse_options(words([""]).view_of())
+    assert o.error is .None && o.has_spec && o.spec.len() == 0u64
+    assert parse_duration(o.spec) is .None
+    let two: Options = parse_options(words(["", "5m"]).view_of())
+    assert two.has_spec && parse_duration(two.spec) == .Some(300_000u64)
 }
 priv fn fuzz_text(mut t: std.Tape) -> str {
     let alphabet: str = "0123456789wdhms.+-: \t abcXYZ"

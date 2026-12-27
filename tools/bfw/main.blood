@@ -56,17 +56,50 @@ fn valid_iface(name: str) -> bool {
     true
 }
 
+fn parse_prefix_num(s: str) -> Option<u64> {
+    let v: Option<u64> = try { .Some(std.num.parse_u64(s)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    v
+}
+
 fn valid_addr(addr: str) -> bool {
     if addr == "any" { return true }
     if addr.len() == 0u64 || addr.len() > 64u64 { return false }
-    let i: u64 = 0u64
-    while i < addr.len() {
-        let b: u8 = addr.byte(i)
-        let ok: bool = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8) || b == '.' || b == ':' || b == '/'
-        if !ok { return false }
-        i += 1u64
+    let slash: Option<u64> = find_byte(addr, '/')
+    let host: str = match slash {
+        .Some(pos) => addr[0..pos],
+        .None => addr,
     }
-    true
+    if host.len() == 0u64 { return false }
+    let is_v6: bool = host.contains(":")
+    let prefix_ok: bool = match slash {
+        .Some(pos) => {
+            let rest: str = addr[pos + 1u64..addr.len()]
+            match parse_prefix_num(rest) {
+                .Some(n) => if is_v6 { n <= 128u64 } else { n <= 32u64 },
+                .None => false,
+            }
+        },
+        .None => true,
+    }
+    if !prefix_ok { return false }
+    if is_v6 {
+        try {
+            let _ = std.sys.Ipv6Addr.parse(host)?
+            true
+        } catch {
+            std.Malformed { .. } => false,
+        }
+    } else {
+        try {
+            let _ = std.sys.Ipv4Addr.parse(host)?
+            true
+        } catch {
+            std.Malformed { .. } => false,
+        }
+    }
 }
 
 fn valid_port_list(spec: str) -> bool {
@@ -202,12 +235,26 @@ fn parse_allow(words: [str], mut c: Compiled) fails { Error } {
     push_rule(mut c, chain, rule)
 }
 
+fn split_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i += 1u64 }
+        if i >= n { break }
+        let start: u64 = i
+        while i < n && line.byte(i) != 32u8 && line.byte(i) != 9u8 { i += 1u64 }
+        out.push(line[start..i].clone())
+    }
+    out
+}
+
 pub fn compile_text(text: str) -> Compiled fails { Error } {
     let c: Compiled = Compiled {}
     for raw in text.lines() {
         let line: str = trim(raw)
         if line.len() == 0u64 || line.starts_with("#") { continue }
-        let words: Vec<str> = line.split(" ")
+        let words: Vec<str> = split_words(line)
         if words.len() == 0u64 { continue }
         let head: str = words[0]
         if head == "policy" {

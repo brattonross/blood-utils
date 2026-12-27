@@ -35,6 +35,28 @@ test "parse_options handles flags, platform order and commands" {
     assert c.error is .None && c.short_options && c.command.len() == 1u64
     assert parse_options(["--bogus"]).error is .Some(_)
     assert parse_options(["--render"]).error is .Some(_)
+    let mac: Options = parse_options(["-p", "macos", "tar"])
+    assert mac.error is .None && mac.platforms.len() == 1u64 && mac.platforms[0] == "osx"
+    let mac_long: Options = parse_options(["--platform=macos", "tar"])
+    assert mac_long.error is .None && mac_long.platforms[0] == "osx"
+    let mac_short: Options = parse_options(["-pmacos", "tar"])
+    assert mac_short.error is .None && mac_short.platforms[0] == "osx"
+    assert parse_options(["--color", "bogus", "tar"]).error is .Some(_)
+    assert parse_options(["--color=bogus", "tar"]).error is .Some(_)
+    assert parse_options(["--color", "always", "tar"]).error is .None
+    assert parse_options(["--color=never", "tar"]).error is .None
+    let attached: Options = parse_options(["-f/tmp/page.md"])
+    assert attached.error is .None && attached.render_file is .Some("/tmp/page.md")
+    let grouped: Options = parse_options(["-rq", "tar"])
+    assert grouped.error is .None && grouped.raw && grouped.quiet && grouped.command.len() == 1u64
+    let mixed: Options = parse_options(["-qfm.md", "tar"])
+    assert mixed.error is .None && mixed.quiet && mixed.render_file is .Some("m.md")
+    assert parse_options(["-rf"]).error is .Some(_)
+    assert parse_options(["-L", "en", "tar"]).error is .None
+    assert parse_options(["--language=en", "tar"]).error is .None
+    assert parse_options(["-L", "de", "tar"]).error is .Some(_)
+    assert parse_options(["--language=de", "tar"]).error is .Some(_)
+    assert parse_options(["-Lde", "tar"]).error is .Some(_)
 }
 priv fn fuzz_text(mut t: std.Tape) -> str {
     let alphabet: str = "abcXYZ012{}[]|\\-`#>\n\t /:_.+=%"

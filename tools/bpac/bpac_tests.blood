@@ -32,12 +32,13 @@ test "spec_satisfied compares versions" {
     assert spec_satisfied("6-64", "=", "6-64")
 }
 
-test "parse_desc reads name, version, depends and provides" {
-    let text: str = "%NAME%\nfoo\n\n%VERSION%\n1.2-3\n\n%DEPENDS%\nbar\nbaz>=2\n\n%PROVIDES%\nlibfoo.so=1-64\n\n"
+test "parse_desc reads name, version, depends, provides and groups" {
+    let text: str = "%NAME%\nfoo\n\n%VERSION%\n1.2-3\n\n%DEPENDS%\nbar\nbaz>=2\n\n%PROVIDES%\nlibfoo.so=1-64\n\n%GROUPS%\nbase\ndevel\n\n"
     let rec: Record = parse_desc(text)
     assert rec.name == "foo" && rec.version == "1.2-3"
     assert rec.depends.len() == 2u64 && rec.depends[0] == "bar" && rec.depends[1] == "baz>=2"
     assert rec.provides.len() == 1u64 && rec.provides[0] == "libfoo.so=1-64"
+    assert rec.groups.len() == 2u64 && rec.groups[0] == "base" && rec.groups[1] == "devel"
 }
 
 priv fn write_pkg(root: str, dir: str, desc: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -80,6 +81,54 @@ test "updates compares local and sync databases" {
         let updates: Vec<Update> = find_updates("/db", "/sync", "/pacman.conf")?
         assert updates.len() == 1u64
         assert updates[0].name == "foo" && updates[0].old_version == "1.0-1" && updates[0].new_version == "2.0-1"
+    }
+}
+
+test "updates honors Include, IgnorePkg and IgnoreGroup" {
+    provide { std.sys.MemFs } {
+        write_pkg("/db", "foo-1.0-1", "%NAME%\nfoo\n\n%VERSION%\n1.0-1\n")?
+        write_pkg("/db", "bar-1.0-1", "%NAME%\nbar\n\n%VERSION%\n1.0-1\n\n%GROUPS%\ndevel\n")?
+        write_pkg("/db", "baz-1.0-1", "%NAME%\nbaz\n\n%VERSION%\n1.0-1\n\n%GROUPS%\nbase\n")?
+        let archive: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        w.write_entry(tar.Header.file("foo-2.0-1/desc", 28u64), b"%NAME%\nfoo\n\n%VERSION%\n2.0-1\n", mut archive)?
+        w.write_entry(tar.Header.file("bar-2.0-1/desc", 28u64), b"%NAME%\nbar\n\n%VERSION%\n2.0-1\n", mut archive)?
+        w.write_entry(tar.Header.file("baz-2.0-1/desc", 28u64), b"%NAME%\nbaz\n\n%VERSION%\n2.0-1\n", mut archive)?
+        w.finish(mut archive)?
+        let gz: Vec<u8> = std.compress.gzip.compress(archive.view_of())
+        std.sys.Fs.make_dir_all("/sync")?
+        std.sys.Fs.make_dir_all("/conf.d")?
+        std.sys.Fs.write("/sync/extra.db", gz)?
+        std.sys.write_text("/conf.d/extra.conf", "[extra]\n")?
+        std.sys.write_text("/pacman.conf", "[options]\nIgnorePkg = foo\nIgnoreGroup = devel\nInclude = /conf.d/*.conf\n")?
+        let updates: Vec<Update> = find_updates("/db", "/sync", "/pacman.conf")?
+        assert updates.len() == 1u64
+        assert updates[0].name == "baz" && updates[0].old_version == "1.0-1" && updates[0].new_version == "2.0-1"
+        let missing: Option<Error> = try {
+            let _ = find_updates("/db", "/sync", "/missing.conf")?
+            Option.None
+        } catch {
+            e => Option.Some { value: e }
+        }
+        assert missing is Option.Some { .. }
+    }
+}
+
+test "updates exits 2 when no updates are available" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        write_pkg("/db", "foo-1.0-1", "%NAME%\nfoo\n\n%VERSION%\n1.0-1\n")?
+        let archive: Vec<u8> = []
+        let w: tar.Writer = tar.Writer.new()
+        w.write_entry(tar.Header.file("foo-1.0-1/desc", 28u64), b"%NAME%\nfoo\n\n%VERSION%\n1.0-1\n", mut archive)?
+        w.finish(mut archive)?
+        let gz: Vec<u8> = std.compress.gzip.compress(archive.view_of())
+        std.sys.Fs.make_dir_all("/sync")?
+        std.sys.Fs.write("/sync/extra.db", gz)?
+        std.sys.write_text("/pacman.conf", "[extra]\n")?
+        let c: Cli = Cli { dbpath: "/db", sync_dir: "/sync", config_path: "/pacman.conf" }
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_updates(c) == 2u8
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }
 priv fn fuzz_text(mut t: std.Tape) -> str {

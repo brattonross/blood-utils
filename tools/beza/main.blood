@@ -81,7 +81,12 @@ pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
     for i in 0..opts.paths.len() {
         let p: str = opts.paths[i].clone()
         let st: Option<std.sys.CStat> = try {
-            .Some(std.os.lstat(p)?)
+            if opts.deref {
+                let raw: Vec<u8> = std.bytes.of_str(p)
+                Option.Some(std.os.stat_bytes(raw.view_of())?)
+            } else {
+                Option.Some(std.os.lstat(p)?)
+            }
         } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("beza: $p: ${(std.os.Errno { code }).message()}")
@@ -95,7 +100,7 @@ pub fn run_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.S
                 dir_paths.push(p)
             } else {
                 let maybe: Option<Entry> = try {
-                    .Some(load_entry(p, p, true)?)
+                    .Some(load_entry(p, p, true, opts.deref)?)
                 } catch {
                     std.os.Errno { code } => {
                         std.sys.Stdio.eprintln("beza: $p: ${(std.os.Errno { code }).message()}")

@@ -6,22 +6,207 @@ pub struct Update {
     pub new_version: str = "",
 }
 
-fn configured_repos(config_path: str) -> Vec<str> needs { std.sys.Fs } {
-    let repos: Vec<str> = []
-    let text: str = try {
-        std.sys.Fs.read_text(config_path)?
+struct Config {
+    repos: Vec<str> = [],
+    ignore_pkgs: Vec<str> = [],
+    ignore_groups: Vec<str> = [],
+}
+
+fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+}
+
+fn split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n: u64 = s.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if is_ws_byte(s.byte(i)) {
+            if i > start { out.push(s[start..i].clone()) }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if n > start { out.push(s[start..n].clone()) }
+    out
+}
+
+fn pattern_has_wildcard(pattern: str) -> bool {
+    let i: u64 = 0u64
+    while i < pattern.len() {
+        let b: u8 = pattern.byte(i)
+        if b == 42u8 || b == 63u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn glob_match(pattern: str, text: str) -> bool {
+    let p: u64 = 0u64
+    let t: u64 = 0u64
+    let star_p: u64 = 0u64
+    let star_t: u64 = 0u64
+    let has_star: bool = false
+    while t < text.len() {
+        if p < pattern.len() && (pattern.byte(p) == 63u8 || pattern.byte(p) == text.byte(t)) {
+            p += 1u64
+            t += 1u64
+        } else if p < pattern.len() && pattern.byte(p) == 42u8 {
+            has_star = true
+            star_p = p
+            star_t = t
+            p += 1u64
+        } else if has_star {
+            p = star_p + 1u64
+            star_t += 1u64
+            t = star_t
+        } else {
+            return false
+        }
+    }
+    while p < pattern.len() && pattern.byte(p) == 42u8 { p += 1u64 }
+    p == pattern.len()
+}
+
+fn find_byte(s: str, needle: u8) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == needle { return Option.Some { value: i } }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn find_last_byte(s: str, needle: u8) -> Option<u64> {
+    let found: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == needle { found = Option.Some { value: i } }
+        i += 1u64
+    }
+    found
+}
+
+fn expand_include(config_path: str, token: str) -> Vec<str> needs { std.sys.Fs } {
+    let raw: str = if std.path.is_abs(token) {
+        token.clone()
+    } else {
+        let parent: str = std.path.parent(config_path) ?? "."
+        std.path.join(parent, token)
+    }
+    if !pattern_has_wildcard(raw) {
+        let out: Vec<str> = []
+        out.push(raw)
+        return out
+    }
+    let slash: Option<u64> = find_last_byte(raw, 47u8)
+    let dir: str = match slash {
+        Option.Some { value: pos } => if pos == 0u64 { "/" } else { raw[0..pos].clone() },
+        Option.None => ".",
+    }
+    let pat_start: u64 = match slash {
+        Option.Some { value: pos } => pos + 1u64,
+        Option.None => 0u64,
+    }
+    let pat: str = raw[pat_start..raw.len()].clone()
+    let out: Vec<str> = Vec.new()
+    let entries: Option<Vec<std.sys.DirEntry>> = try {
+        Option.Some { value: std.sys.Fs.list(dir)? }
     } catch {
-        std.sys.IoError { .. } => return repos,
-        std.Malformed { .. } => return repos,
+        std.sys.IoError { .. } => Option.None,
+    }
+    match entries {
+        Option.Some { value: list } => {
+            for e in list {
+                if e.kind is std.sys.FileKind.Dir { continue }
+                if glob_match(pat, e.name) {
+                    out.push(std.path.join(dir, e.name))
+                }
+            }
+        },
+        Option.None => (),
+    }
+    out.sort()
+    out
+}
+
+fn add_ignore_list(mut list: Vec<str>, value: str) {
+    for token in split_ws(value) {
+        list.push(token.clone())
+    }
+}
+
+fn parse_config_file(path: str, mut cfg: Config, mut section: str, depth: u64) needs { std.sys.Fs } fails { Error } {
+    if depth > 16u64 {
+        fail Error { message: "pacman config include depth exceeded at ${path}" }
+    }
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail Error { message: "cannot read pacman config ${path}" },
+        std.Malformed { .. } => fail Error { message: "invalid UTF-8 in pacman config ${path}" },
     }
     for line in text.lines() {
         let t: str = line.trim()
+        if t.len() == 0u64 || t.starts_with("#") { continue }
         if t.len() > 2u64 && t.starts_with("[") && t.ends_with("]") {
-            let name: str = t[1..t.len() - 1u64]
-            if name != "options" { repos.push(name.clone()) }
+            section = t[1..t.len() - 1u64].clone()
+            if section != "options" {
+                let duplicate: bool = false
+                for repo in cfg.repos {
+                    if repo == section { duplicate = true }
+                }
+                if !duplicate { cfg.repos.push(section.clone()) }
+            }
+            continue
+        }
+        match find_byte(t, 61u8) {
+            Option.Some { value: eq } => {
+                let key: str = std.text.lower(t[0..eq].trim())
+                let value: str = t[eq + 1u64..t.len()].trim().clone()
+                if key == "include" {
+                    for token in split_ws(value) {
+                        for include_path in expand_include(path, token) {
+                            parse_config_file(include_path, mut cfg, mut section, depth + 1u64)?
+                        }
+                    }
+                } else if section == "options" && key == "ignorepkg" {
+                    add_ignore_list(mut cfg.ignore_pkgs, value)
+                } else if section == "options" && key == "ignoregroup" {
+                    add_ignore_list(mut cfg.ignore_groups, value)
+                }
+            },
+            Option.None => (),
         }
     }
-    repos
+}
+
+fn load_config(config_path: str) -> Config needs { std.sys.Fs } fails { Error } {
+    let cfg: Config = Config {}
+    let section: str = ""
+    parse_config_file(config_path, mut cfg, mut section, 0u64)?
+    cfg
+}
+
+fn is_ignored(rec: Record, cfg: Config) -> bool {
+    for pat in cfg.ignore_pkgs {
+        if pattern_has_wildcard(pat) {
+            if glob_match(pat, rec.name) { return true }
+        } else if rec.name == pat {
+            return true
+        }
+    }
+    for group_pat in cfg.ignore_groups {
+        for group in rec.groups {
+            if pattern_has_wildcard(group_pat) {
+                if glob_match(group_pat, group) { return true }
+            } else if group == group_pat {
+                return true
+            }
+        }
+    }
+    false
 }
 
 priv fn read_sync_repo(db_path: str, mut sync: std.Map<str, str>) -> () needs { std.sys.Fs } fails { Error } {
@@ -83,14 +268,15 @@ priv fn read_sync_repo(db_path: str, mut sync: std.Map<str, str>) -> () needs { 
 
 pub fn find_updates(local_root: str, sync_dir: str, config_path: str) -> Vec<Update> needs { std.sys.Fs } fails { Error } {
     let db: Db = Db.open(local_root)?
-    let repos: Vec<str> = configured_repos(config_path)
+    let cfg: Config = load_config(config_path)?
     let sync: std.Map<str, str> = std.Map.new<str, str>()
-    for repo in repos {
+    for repo in cfg.repos {
         let path: str = std.path.join(sync_dir, "${repo}.db")
         read_sync_repo(path, mut sync)?
     }
     let out: Vec<Update> = Vec.with_capacity(64u64)
     for rec in db.records {
+        if is_ignored(rec, cfg) { continue }
         match sync.get_cloned_str(rec.name) {
             .Some(new_version) => {
                 if vercmp(rec.version, new_version) < 0i64 {

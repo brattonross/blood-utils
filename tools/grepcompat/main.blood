@@ -24,6 +24,7 @@ priv enum RegexMode { Basic, Extended, Fixed, Pcre }
 priv struct Scan {
     mode: RegexMode,
     explicit: bool,
+    recursive: bool,
 }
 
 priv fn short_takes_value(c: u8) -> bool {
@@ -47,6 +48,7 @@ priv fn short_flag(c: u8) -> str {
 priv fn scan(words: [str]) -> Scan {
     let mode: RegexMode = .Basic
     let explicit: bool = false
+    let recursive: bool = false
     let after_dash: bool = false
     let i: u64 = 0u64
     while i < words.len {
@@ -67,6 +69,7 @@ priv fn scan(words: [str]) -> Scan {
             else if name == "--basic-regexp" { mode = .Basic }
             else if name == "--fixed-strings" { mode = .Fixed }
             else if name == "--perl-regexp" { mode = .Pcre }
+            else if name == "--recursive" || name == "--dereference-recursive" { recursive = true }
             else if name == "--regexp" || name == "--file" { explicit = true }
             if eq >= a.len && long_takes_value(name) {
                 i += 2u64
@@ -84,6 +87,7 @@ priv fn scan(words: [str]) -> Scan {
                 if c == 'G' { mode = .Basic; j += 1u64; continue }
                 if c == 'F' { mode = .Fixed; j += 1u64; continue }
                 if c == 'P' { mode = .Pcre; j += 1u64; continue }
+                if c == 'r' || c == 'R' { recursive = true; j += 1u64; continue }
                 if c == 'e' || c == 'f' { explicit = true }
                 if short_takes_value(c) {
                     if j + 1u64 == a.len { skip_next = true }
@@ -96,7 +100,7 @@ priv fn scan(words: [str]) -> Scan {
         }
         i += 1u64
     }
-    Scan { mode, explicit }
+    Scan { mode, explicit, recursive }
 }
 
 priv fn bracket_end(pat: str, start: u64) -> u64 {
@@ -131,14 +135,14 @@ priv fn bracket_end(pat: str, start: u64) -> u64 {
 
 priv fn keep_escape(c: u8) -> bool {
     c == '.' || c == '*' || c == '[' || c == ']' || c == '^' || c == '$' || c == '\\'
-        || c == 'b' || c == 'B' || c == 'w' || c == 'W' || c == 's' || c == 'S' || c == 'd' || c == 'D'
-        || c == 'p' || c == 'P'
+        || c == 'b' || c == 'B' || c == 'w' || c == 'W' || c == 's' || c == 'S'
 }
 
 priv fn translate_bre(pat: str) -> (str, bool) {
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 8u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 16u64)
     let needs_pcre: bool = false
     let can_repeat: bool = false
+    let anchor_start: bool = true
     let i: u64 = 0u64
     while i < pat.len {
         let c: u8 = pat.byte(i)
@@ -148,12 +152,14 @@ priv fn translate_bre(pat: str) -> (str, bool) {
                 out.push_str(pat[i..end])
                 i = end
                 can_repeat = true
+                anchor_start = false
                 continue
             }
             out.push_byte('\\')
             out.push_byte('[')
             i += 1u64
             can_repeat = true
+            anchor_start = false
             continue
         }
         if c == '\\' {
@@ -162,22 +168,26 @@ priv fn translate_bre(pat: str) -> (str, bool) {
                 out.push_byte('\\')
                 i += 1u64
                 can_repeat = false
+                anchor_start = false
                 continue
             }
             let n: u8 = pat.byte(i + 1u64)
-            if n == '(' { out.push_str("("); i += 2u64; can_repeat = false; continue }
-            if n == ')' { out.push_str(")"); i += 2u64; can_repeat = true; continue }
-            if n == '{' { out.push_byte('{'); i += 2u64; can_repeat = false; continue }
-            if n == '}' { out.push_byte('}'); i += 2u64; can_repeat = true; continue }
-            if n == '+' { out.push_byte('+'); i += 2u64; can_repeat = true; continue }
-            if n == '?' { out.push_byte('?'); i += 2u64; can_repeat = true; continue }
-            if n == '|' { out.push_byte('|'); i += 2u64; can_repeat = false; continue }
+            if n == '(' { out.push_str("("); i += 2u64; can_repeat = false; anchor_start = true; continue }
+            if n == ')' { out.push_str(")"); i += 2u64; can_repeat = true; anchor_start = false; continue }
+            if n == '{' { out.push_byte('{'); i += 2u64; can_repeat = false; anchor_start = false; continue }
+            if n == '}' { out.push_byte('}'); i += 2u64; can_repeat = true; anchor_start = false; continue }
+            if n == '+' { out.push_byte('+'); i += 2u64; can_repeat = true; anchor_start = false; continue }
+            if n == '?' { out.push_byte('?'); i += 2u64; can_repeat = true; anchor_start = false; continue }
+            if n == '|' { out.push_byte('|'); i += 2u64; can_repeat = false; anchor_start = true; continue }
+            if n == '<' { needs_pcre = true; out.push_str("(?<!\\w)(?=\\w)"); i += 2u64; can_repeat = false; anchor_start = false; continue }
+            if n == '>' { needs_pcre = true; out.push_str("(?<=\\w)(?!\\w)"); i += 2u64; can_repeat = false; anchor_start = false; continue }
             if n >= '1' && n <= '9' {
                 needs_pcre = true
                 out.push_byte('\\')
                 out.push_byte(n)
                 i += 2u64
                 can_repeat = true
+                anchor_start = false
                 continue
             }
             if keep_escape(n) {
@@ -188,6 +198,7 @@ priv fn translate_bre(pat: str) -> (str, bool) {
             }
             i += 2u64
             can_repeat = true
+            anchor_start = false
             continue
         }
         if c == '(' || c == ')' || c == '{' || c == '}' || c == '+' || c == '?' || c == '|' {
@@ -195,6 +206,7 @@ priv fn translate_bre(pat: str) -> (str, bool) {
             out.push_byte(c)
             i += 1u64
             can_repeat = true
+            anchor_start = false
             continue
         }
         if c == '*' {
@@ -206,17 +218,39 @@ priv fn translate_bre(pat: str) -> (str, bool) {
             }
             i += 1u64
             can_repeat = false
+            anchor_start = false
             continue
         }
-        if c == '^' || c == '$' {
-            out.push_byte(c)
+        if c == '^' {
+            if anchor_start {
+                out.push_byte('^')
+            } else {
+                out.push_byte('\\')
+                out.push_byte('^')
+            }
             i += 1u64
             can_repeat = false
+            anchor_start = false
+            continue
+        }
+        if c == '$' {
+            let at_end: bool = i + 1u64 == pat.len
+            let before_break: bool = i + 2u64 < pat.len && pat.byte(i + 1u64) == '\\' && (pat.byte(i + 2u64) == ')' || pat.byte(i + 2u64) == '|')
+            if at_end || before_break {
+                out.push_byte('$')
+            } else {
+                out.push_byte('\\')
+                out.push_byte('$')
+            }
+            i += 1u64
+            can_repeat = false
+            anchor_start = false
             continue
         }
         out.push_byte(c)
         i += 1u64
         can_repeat = true
+        anchor_start = false
     }
     (std.bytes.Bytes.into_str_lossy(move out), needs_pcre)
 }
@@ -243,6 +277,211 @@ priv fn exclude_dir(mut out: Vec<str>, dir: str) {
         out.push("-g")
         out.push("!**/$d/**")
     }
+}
+
+priv fn preflight_error(words: [str]) -> Option<str> {
+    let after: bool = false
+    let i: u64 = 0u64
+    while i < words.len {
+        let a: str = words[i].clone()
+        if after {
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after = true
+            i += 1u64
+            continue
+        }
+        if a.starts_with("--") {
+            let eq: u64 = std.bytes.find_byte(a, 0u64, a.len, 61u8)
+            let name: str = if eq < a.len { a[0u64..eq].clone() } else { a.clone() }
+            let has_val: bool = eq < a.len
+            if name == "--directories" || name == "--devices" {
+                return Option.Some("unsupported option '$name'")
+            }
+            if name == "--binary-files" {
+                if !has_val && i + 1u64 >= words.len {
+                    return Option.Some("option '--binary-files' requires an argument")
+                }
+                let value: str = if has_val { a[eq + 1u64..a.len].clone() } else { words[i + 1u64].clone() }
+                if value == "without-match" {
+                    return Option.Some("unsupported option '--binary-files=without-match'")
+                }
+                i += if has_val { 1u64 } else { 2u64 }
+                continue
+            }
+            if long_takes_value(name) {
+                if !has_val {
+                    if i + 1u64 >= words.len {
+                        return Option.Some("option '$name' requires an argument")
+                    }
+                    i += 2u64
+                    continue
+                }
+            }
+            i += 1u64
+            continue
+        }
+        if a.len > 1u64 && a.starts_with("-") {
+            let j: u64 = 1u64
+            let skip_next: bool = false
+            while j < a.len {
+                let c: u8 = a.byte(j)
+                if c == 'd' || c == 'D' || c == 'I' {
+                    let one: str = std.text.from_scalar(c.to_u32())
+                    return Option.Some("unsupported option '-$one'")
+                }
+                if short_takes_value(c) {
+                    if j + 1u64 == a.len { skip_next = true }
+                    break
+                }
+                j += 1u64
+            }
+            if skip_next {
+                if i + 1u64 >= words.len {
+                    let one: str = std.text.from_scalar(a.byte(j).to_u32())
+                    return Option.Some("option '-$one' requires an argument")
+                }
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+priv fn collect_file_operands(words: [str], explicit: bool) -> Vec<str> {
+    let files: Vec<str> = Vec.new()
+    let after: bool = false
+    let have_pattern: bool = false
+    let i: u64 = 0u64
+    while i < words.len {
+        let a: str = words[i].clone()
+        if after {
+            if !explicit && !have_pattern {
+                have_pattern = true
+            } else {
+                files.push(a)
+            }
+            i += 1u64
+            continue
+        }
+        if a == "--" {
+            after = true
+            i += 1u64
+            continue
+        }
+        if a.starts_with("--") {
+            let eq: u64 = std.bytes.find_byte(a, 0u64, a.len, 61u8)
+            let name: str = if eq < a.len { a[0u64..eq].clone() } else { a.clone() }
+            if eq >= a.len && long_takes_value(name) {
+                i += if i + 1u64 < words.len { 2u64 } else { 1u64 }
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        if a.len > 1u64 && a.starts_with("-") {
+            let j: u64 = 1u64
+            let skip_next: bool = false
+            while j < a.len {
+                let c: u8 = a.byte(j)
+                if short_takes_value(c) {
+                    if j + 1u64 == a.len { skip_next = true }
+                    break
+                }
+                j += 1u64
+            }
+            if skip_next && i + 1u64 < words.len {
+                i += 2u64
+            } else {
+                i += 1u64
+            }
+            continue
+        }
+        if !explicit && !have_pattern {
+            have_pattern = true
+        } else {
+            files.push(a)
+        }
+        i += 1u64
+    }
+    files
+}
+
+priv fn operand_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        st.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn expand_pattern_file(path: str, mut out: Vec<str>, mut needs_pcre: bool) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text: str = std.sys.Fs.read_text(path)?
+    if text.len == 0u64 {
+        out.push("-f")
+        out.push(path.clone())
+        return
+    }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len {
+        if text.byte(i) == '\n' {
+            let line: str = text[start..i].clone()
+            let (pat, pcre): (str, bool) = translate_pattern(line, .Basic)
+            out.push("-e")
+            out.push(pat)
+            if pcre { needs_pcre = true }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < text.len {
+        let line: str = text[start..text.len].clone()
+        let (pat, pcre): (str, bool) = translate_pattern(line, .Basic)
+        out.push("-e")
+        out.push(pat)
+        if pcre { needs_pcre = true }
+    }
+}
+
+priv fn expand_basic_pattern_files(words: [str]) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<str> = Vec.new()
+    let needs_pcre: bool = false
+    let i: u64 = 0u64
+    while i < words.len {
+        let w: str = words[i].clone()
+        if (w == "-f" || w == "--file") && i + 1u64 < words.len {
+            let path: str = words[i + 1u64].clone()
+            expand_pattern_file(path, mut out, mut needs_pcre)?
+            i += 2u64
+            continue
+        }
+        out.push(w)
+        i += 1u64
+    }
+    if needs_pcre {
+        let has_p: bool = false
+        for x in out { if x == "-P" { has_p = true } }
+        if !has_p {
+            let with_p: Vec<str> = Vec.with_capacity(out.len() + 1u64)
+            with_p.push("-P")
+            for x in move out { with_p.push(x) }
+            return with_p
+        }
+    }
+    out
+}
+
+priv fn contains_word(words: [str], target: str) -> bool {
+    for w in words { if w == target { return true } }
+    false
 }
 
 pub fn translate(words: [str]) -> Vec<str> {
@@ -459,7 +698,32 @@ pub fn translate(words: [str]) -> Vec<str> {
     out
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+priv fn map_without_match_status(bgrep_code: u8, any_match_code: u8) -> u8 {
+    if bgrep_code != 0u8 && bgrep_code != 1u8 { return bgrep_code }
+    if any_match_code == 0u8 { 0u8 } else { 1u8 }
+}
+
+priv fn write_bytes_out(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    if bytes.len() == 0u64 { return true }
+    try {
+        let _ = std.sys.Stdio.write_out(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn write_bytes_err(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    if bytes.len() == 0u64 { return true }
+    try {
+        let _ = std.sys.Stdio.write_err_bytes(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys, std.sys.Process, std.os.Libc } {
     if args.len() > 0u64 {
         let first: str = args[0u64].clone()
         if first == "--help" { return if write_text(HELP) { 0u8 } else { 1u8 } }
@@ -469,10 +733,78 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         std.sys.Stdio.eprintln("grepcompat: bgrep not found in PATH")
         return 127u8
     }
+    let pf: Option<str> = preflight_error(args.view_of())
+    if pf is .Some(msg) {
+        std.sys.Stdio.eprintln("grepcompat: $msg")
+        return 2u8
+    }
+    let info: Scan = scan(args.view_of())
+    if !info.recursive {
+        let files: Vec<str> = collect_file_operands(args.view_of(), info.explicit)
+        for f in files {
+            if operand_is_dir(f) {
+                std.sys.Stdio.eprintln("grepcompat: directory operand requires -r: $f")
+                return 2u8
+            }
+        }
+    }
     let words: Vec<str> = translate(args.view_of())
-    let argv: Vec<str> = Vec.with_capacity(words.len() + 1u64)
+    let final_words: Vec<str> = if info.mode is RegexMode.Basic && (contains_word(words.view_of(), "-f") || contains_word(words.view_of(), "--file")) {
+        try { expand_basic_pattern_files(words.view_of())? } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("grepcompat: $path: read failed")
+                return 2u8
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("grepcompat: pattern file is not valid UTF-8")
+                return 2u8
+            },
+        }
+    } else {
+        words
+    }
+    let no_match_mode: bool = contains_word(final_words.view_of(), "--files-without-match")
+    if no_match_mode {
+        let cmd: std.sys.Command = std.sys.command(bgrep)
+        for w in final_words.view_of() { std.sys.arg(mut cmd, w) }
+        let out: std.sys.BytesOutput = try { std.sys.run_bytes(cmd, std.u64.MAX)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("grepcompat: exec bgrep failed")
+                return 127u8
+            },
+        }
+        let _ = write_bytes_out(out.stdout.view_of())
+        let _ = write_bytes_err(out.stderr.view_of())
+        let code: u8 = match out.status {
+            .Code { code } => code,
+            .Signal { number } => 128u8 + number,
+            .Unknown => 1u8,
+        }
+        if code != 0u8 && code != 1u8 { return code }
+        let second: Vec<str> = Vec.with_capacity(final_words.len() + 1u64)
+        second.push("-q")
+        for w in final_words.view_of() {
+            if w == "--files-without-match" {
+                second.push("--files-with-matches")
+            } else {
+                second.push(w.clone())
+            }
+        }
+        let cmd2: std.sys.Command = std.sys.command(bgrep)
+        for w in second.view_of() { std.sys.arg(mut cmd2, w) }
+        let out2: std.sys.BytesOutput = try { std.sys.run_bytes(cmd2, std.u64.MAX)? } catch {
+            std.sys.IoError { .. } => return code,
+        }
+        let match_code: u8 = match out2.status {
+            .Code { code } => code,
+            .Signal { number } => 128u8 + number,
+            .Unknown => 1u8,
+        }
+        return map_without_match_status(code, match_code)
+    }
+    let argv: Vec<str> = Vec.with_capacity(final_words.len() + 1u64)
     argv.push("bgrep")
-    for w in move words { argv.push(w) }
+    for w in move final_words { argv.push(w) }
     let env: std.sys.EnvMap = std.sys.Env.snapshot()
     std.sys.exec_replace(bgrep, argv, env) catch {
         std.os.Errno { code } => {

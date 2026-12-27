@@ -10,13 +10,13 @@ priv fn words(xs: [str]) -> Vec<str> {
 
 test "translate converts common find expressions to bfd arguments" {
     let a: Vec<str> = translate(words(["examples", "-name", "*_tests.blood"]))?
-    assert a.len() == 5u64 && a[0] == "-H" && a[1] == "-I" && a[2] == "-g" && a[3] == "*_tests.blood" && a[4] == "examples"
+    assert a.len() == 6u64 && a[0] == "-H" && a[1] == "-I" && a[2] == "-s" && a[3] == "-g" && a[4] == "*_tests.blood" && a[5] == "examples"
     let b: Vec<str> = translate(words(["-type", "f", "-maxdepth", "3", "-iname", "*.blood"]))?
     assert b.len() == 10u64 && b[0] == "-H" && b[1] == "-I" && b[2] == "-t" && b[3] == "f" && b[4] == "-d" && b[5] == "3" && b[6] == "-i" && b[7] == "-g" && b[8] == "*.blood" && b[9] == "."
     let c: Vec<str> = translate(words([".", "-type", "f", "-not", "-path", "*/.git/*"]))?
-    assert c.len() == 8u64 && c.contains("-E") && c.contains("**/.git/*") && c[6] == "." && c[7] == "."
+    assert !c.contains("-E") && c[c.len() - 1u64] == "."
     let d: Vec<str> = translate(words(["-print0", "-name", "*.toml"]))?
-    assert d.contains("-0") && d.contains("-g")
+    assert d.contains("-0") && d.contains("-g") && d.contains("-s")
     let failed: bool = try {
         let _ = translate(words([".", "-printf", "%p\n"]))?
         false
@@ -30,24 +30,26 @@ test "translate handles multiple types, negation, -L and defaults" {
     let a: Vec<str> = translate(words([".", "-type", "f,d"]))?
     assert a.contains("-t") && a[2] == "-t" && a[3] == "f" && a[4] == "-t" && a[5] == "d"
     let b: Vec<str> = translate(words(["-not", "-name", "*.rs"]))?
-    assert b.contains("-E") && b.contains("*.rs") && b.contains("-H") && b.contains("-I")
+    assert !b.contains("-E") && b.contains("-H") && b.contains("-I") && b.contains("-s")
     let c: Vec<str> = translate(words(["src", "!", "-iname", "*.BLOOD"]))?
-    assert c.contains("-E") && c.contains("-i") && c[c.len() - 1u64] == "src"
+    assert !c.contains("-E") && c[c.len() - 1u64] == "src"
     let d: Vec<str> = translate(words(["-L", "src", "-print"]))?
     assert d.contains("-L") && d[d.len() - 1u64] == "src"
     let e: Vec<str> = translate(words(["-mindepth", "2", "-maxdepth", "4", "-print0", "-name", "a*"]))?
     assert e.contains("--min-depth") && e.contains("-d") && e.contains("-0") && e.contains("-g")
     let p: Vec<str> = translate(words(["src", "-path", "*/skip/*"]))?
-    assert p.contains("-p") && p.contains("-g") && p.contains("**/skip/**") && p[p.len() - 1u64] == "src"
+    assert !p.contains("-g") && !p.contains("-p") && p[p.len() - 1u64] == "src"
+    let pv: Query = parse_query(words(["src", "-path", "*/skip/*"]))?
+    assert pv.pos_kind is .Some(GlobKind.Path) && pv.pos_pat == "*/skip/*"
     let q: Vec<str> = translate(words(["src", "-wholename", "foo/*"]))?
-    assert q.contains("-p") && q.contains("**/foo/**")
-    let partial: bool = try { let _ = translate(words(["src", "-path", "*skip*"]))?; false } catch { Fault.Usage { .. } => true }
-    assert partial
+    assert !q.contains("-g") && !q.contains("-p")
+    let nq: Query = parse_query(words(["src", "-not", "-path", "tree/a/*"]))?
+    assert nq.negs.len() == 1u64 && nq.negs[0].kind is GlobKind.Path
+    let supported_path: bool = try { let _ = translate(words(["src", "-path", "*skip*"]))?; true } catch { Fault.Usage { .. } => false }
+    assert supported_path
 }
 
 test "translate rejects unsupported expressions and missing values" {
-    let bad_path: bool = try { let _ = translate(words([".", "-path", "*x*"]))?; false } catch { Fault.Usage { .. } => true }
-    assert bad_path
     let bad_depth: bool = try { let _ = translate(words([".", "-depth"]))?; false } catch { Fault.Usage { .. } => true }
     assert bad_depth
     let bad_type: bool = try { let _ = translate(words([".", "-type", "q"]))?; false } catch { Fault.Usage { .. } => true }
@@ -60,7 +62,84 @@ test "translate rejects unsupported expressions and missing values" {
     assert slash_name
     let bad_H: bool = try { let _ = translate(words(["-H", "."]))?; false } catch { Fault.Usage { .. } => true }
     assert bad_H
+    let bad_depth_val: bool = try { let _ = translate(words([".", "-maxdepth", "x"]))?; false } catch { Fault.Usage { .. } => true }
+    assert bad_depth_val
 }
+
+test "find glob matching handles case, slashes and brackets" {
+    let lower: Vec<u8> = std.bytes.of_str("A.TXT")
+    assert !glob_match_str("*.txt", lower.view_of(), false)
+    assert glob_match_str("*.txt", lower.view_of(), true)
+    let p: Vec<u8> = std.bytes.of_str("tree/a/x.txt")
+    assert glob_match_str("tree/a/*", p.view_of(), false)
+    assert glob_match_str("*a/x*", p.view_of(), false)
+    assert !glob_match_str("*/tree/a/*", p.view_of(), false)
+    let f: Vec<u8> = std.bytes.of_str("file-3.txt")
+    assert glob_match_str("file-[0-5].txt", f.view_of(), false)
+    assert !glob_match_str("file-[4-9].txt", f.view_of(), false)
+    assert glob_match_str("file-?.txt", f.view_of(), false)
+}
+
+test "root matching uses full expression and follows depth and type filters" {
+    let info: RootInfo = RootInfo { mode: 0o100644u16, size: 4u64, is_dir: false }
+    let q1: Query = Query { pos_kind: .Some(GlobKind.Name), pos_pat: "*.txt" }
+    assert root_matches(q1, "a.txt", info)
+    assert !root_matches(q1, "a.md", info)
+    let q2: Query = Query { pos_kind: .Some(GlobKind.Iname), pos_pat: "*.TXT" }
+    assert root_matches(q2, "a.txt", info)
+    let q3: Query = Query { pos_kind: .Some(GlobKind.Path), pos_pat: "tree/a/*" }
+    assert root_matches(q3, "tree/a/x.txt", info)
+    assert !root_matches(q3, "tree/b/x.txt", info)
+    let q4: Query = Query { min_depth: .Some(1u64), pos_kind: .Some(GlobKind.Name), pos_pat: "*" }
+    assert !root_matches(q4, "a.txt", info)
+    let negs: Vec<NegFilter> = []
+    negs.push(NegFilter { kind: GlobKind.Iname, pat: "A*" })
+    let q5: Query = Query { negs }
+    assert !root_matches(q5, "a.txt", info)
+    let types: Vec<u8> = []
+    types.push('f')
+    let q6: Query = Query { types }
+    assert root_matches(q6, "a.txt", info)
+    let dirinfo: RootInfo = RootInfo { mode: 0o40755u16, size: 0u64, is_dir: true }
+    assert !root_matches(q6, "dir", dirinfo)
+}
+
+test "bfd output transformation strips directory slashes and applies filters" {
+    let raw: Vec<u8> = std.bytes.of_str("tree/a/\ntree/a/x.txt\ntree/A.TXT\ntree/skip/y.txt\n")
+    let negs: Vec<NegFilter> = []
+    negs.push(NegFilter { kind: GlobKind.Path, pat: "*/skip/*" })
+    negs.push(NegFilter { kind: GlobKind.Name, pat: "A.TXT" })
+    let q: Query = Query { pos_kind: .Some(GlobKind.Path), pos_pat: "tree/a*", negs }
+    let out: Vec<u8> = filter_bfd_output(raw.view_of(), '\n', q)
+    let text: str = std.text.from_utf8_lossy(out.view_of())
+    assert text == "tree/a\ntree/a/x.txt\n"
+    let raw0: Vec<u8> = std.bytes.of_str("tree/a/\0tree/b/\0")
+    let q0: Query = Query { pos_kind: .Some(GlobKind.Path), pos_pat: "tree/a*" }
+    let out0: Vec<u8> = filter_bfd_output(raw0.view_of(), 0u8, q0)
+    let text0: str = std.text.from_utf8_lossy(out0.view_of())
+    assert text0 == "tree/a\0"
+}
+
+test "root info distinguishes directories, files and symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("findcompat-root")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/d")?
+        std.sys.write_text("$root/f", "x")?
+        std.sys.Fs.symlink("d", "$root/linkd")?
+        let Option.Some(di) = root_info("$root/d".clone(), false) else { assert false; return }
+        assert di.is_dir
+        let Option.Some(fi) = root_info("$root/f".clone(), false) else { assert false; return }
+        assert !fi.is_dir
+        let Option.Some(si) = root_info("$root/linkd".clone(), false) else { assert false; return }
+        assert !si.is_dir
+        let Option.Some(sf) = root_info("$root/linkd".clone(), true) else { assert false; return }
+        assert sf.is_dir
+        assert root_info("$root/missing".clone(), false) is .None
+    }
+}
+
 priv fn fuzz_word(mut t: std.Tape) -> str {
     let alphabet: str = "abcXYZ012-/*.,!?_=:+[]"
     let n: u64 = t.pick(12u64)

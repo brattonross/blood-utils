@@ -37,6 +37,18 @@ pub struct Options {
     pub error: Option<str> = .None,
 }
 
+fn valid_color(value: str) -> bool {
+    value == "always" || value == "auto" || value == "never"
+}
+
+fn valid_language(value: str) -> bool {
+    value == "en"
+}
+
+fn normalize_platform(value: str) -> str {
+    if value == "macos" { "osx" } else { value.clone() }
+}
+
 pub fn parse_options(words: [str]) -> Options {
     let o: Options = Options {}
     let i: u64 = 0u64
@@ -78,9 +90,9 @@ pub fn parse_options(words: [str]) -> Options {
                 o.error = .Some("${a} needs a platform")
                 break
             }
-            o.platforms.push(words[i].clone())
+            o.platforms.push(normalize_platform(words[i].clone()))
         } else if !positional_only && a.starts_with("--platform=") {
-            o.platforms.push(a[11..a.len()].clone())
+            o.platforms.push(normalize_platform(a[11..a.len()].clone()))
         } else if !positional_only && a == "--pages-dir" {
             i += 1u64
             if i >= words.len() {
@@ -96,16 +108,82 @@ pub fn parse_options(words: [str]) -> Options {
                 o.error = .Some("--color needs a value")
                 break
             }
+            if !valid_color(words[i]) {
+                o.error = .Some("invalid value for --color: ${words[i]}")
+                break
+            }
         } else if !positional_only && a.starts_with("--color=") {
-            ()
+            let color: str = a[8..a.len()].clone()
+            if !valid_color(color) {
+                o.error = .Some("invalid value for --color: ${color}")
+                break
+            }
         } else if !positional_only && (a == "-L" || a == "--language") {
             i += 1u64
             if i >= words.len() {
                 o.error = .Some("${a} needs a value")
                 break
             }
+            if !valid_language(words[i]) {
+                o.error = .Some("unsupported language: ${words[i]}")
+                break
+            }
         } else if !positional_only && a.starts_with("--language=") {
-            ()
+            let lang: str = a[11..a.len()].clone()
+            if !valid_language(lang) {
+                o.error = .Some("unsupported language: ${lang}")
+                break
+            }
+        } else if !positional_only && a.starts_with("-") && !a.starts_with("--") && a.len() > 2u64 {
+            let j: u64 = 1u64
+            let bad: bool = false
+            while j < a.len() {
+                let ch: u8 = a.byte(j)
+                if ch == 'h' {
+                    o.help = true
+                } else if ch == 'v' {
+                    o.version = true
+                } else if ch == 'r' {
+                    o.raw = true
+                } else if ch == 'l' {
+                    o.list = true
+                } else if ch == 'u' {
+                    o.update = true
+                } else if ch == 'q' {
+                    o.quiet = true
+                } else if ch == 'f' || ch == 'p' || ch == 'L' {
+                    let val: str = ""
+                    if j + 1u64 < a.len() {
+                        val = a[j + 1u64..a.len()].clone()
+                    } else {
+                        i += 1u64
+                        if i >= words.len() {
+                            o.error = .Some("${a} needs a value")
+                            bad = true
+                            break
+                        }
+                        val = words[i].clone()
+                    }
+                    if ch == 'f' {
+                        o.render_file = .Some(val)
+                    } else if ch == 'p' {
+                        o.platforms.push(normalize_platform(val))
+                    } else if valid_language(val) {
+                        ()
+                    } else {
+                        o.error = .Some("unsupported language: ${val}")
+                        bad = true
+                        break
+                    }
+                    break
+                } else {
+                    o.error = .Some("unknown option: ${a}")
+                    bad = true
+                    break
+                }
+                j += 1u64
+            }
+            if bad { break }
         } else if !positional_only && a.starts_with("-") && a.len() > 1u64 {
             o.error = .Some("unknown option: ${a}")
             break

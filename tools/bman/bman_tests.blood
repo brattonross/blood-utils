@@ -9,6 +9,10 @@ test "options parse sections and flags" {
     assert c.error is .None && c.where && c.name == "git-commit"
     assert parse_options(["--bogus"]).error is .Some(_)
     assert parse_options(["a", "b"]).error is .Some(_)
+    let d: Options = parse_options(["--", "-w"])
+    assert d.error is .None && !d.where && d.name == "-w"
+    let e: Options = parse_options(["--", "3", "printf"])
+    assert e.error is .None && e.section == "3" && e.name == "printf"
 }
 
 test "strip_sgr removes color and underline sequences" {
@@ -38,6 +42,20 @@ test "find_page and read_page handle gzip pages and section order" {
             .Some(raw) => assert std.bytes.eq(raw.view_of(), std.bytes.of_str(roff).view_of()),
             .None => assert false,
         }
+        std.sys.write_text("/m/man1/alias.1", ".so man1/foo.1\n")?
+        std.sys.write_text("/m/man1/chain.1", ".so man1/alias.1\n")?
+        std.sys.write_text("/m/man1/missing.1", ".so man1/nope.1\n")?
+        let aliased: Option<Vec<u8>> = read_page("/m/man1/alias.1")
+        match aliased {
+            .Some(raw) => assert std.bytes.eq(raw.view_of(), std.bytes.of_str(roff).view_of()),
+            .None => assert false,
+        }
+        let chained: Option<Vec<u8>> = read_page("/m/man1/chain.1")
+        match chained {
+            .Some(raw) => assert std.bytes.eq(raw.view_of(), std.bytes.of_str(roff).view_of()),
+            .None => assert false,
+        }
+        assert read_page("/m/man1/missing.1") is .None
     }
 }
 priv fn fuzz_text(mut t: std.Tape) -> str {

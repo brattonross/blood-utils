@@ -2,8 +2,15 @@
 set -eu
 cd "$(dirname "$0")"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/blood-utils-smoke.XXXXXX")
-cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT INT TERM
+cleanup() {
+    status=$?
+    trap - EXIT INT TERM
+    rm -rf -- "$WORK"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 OUTDIR="$WORK" ./build.sh >/dev/null
 TOOLS="barchive bdirenv bdmi beza bfetch bfm bfw bget bload bman bpac bsmart btimer btldr btorrent bview findcompat grepcompat bcd"
 failed=0

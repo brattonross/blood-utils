@@ -92,3 +92,18 @@ test "fuzz: arbitrary device fields format safely" (seed: u64, mut t: std.Tape) 
         assert format_device(d).len() > 0u64
     }
 }
+
+test "empty device and --scan with device are rejected" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/sys/class/nvme")?
+        std.sys.Fs.make_dir_all("/sys/block")?
+        let empty: Vec<str> = [""]
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run(empty) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("device not found")
+        let both: Vec<str> = ["--scan", "sda"]
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run(both) == 2u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("cannot be combined")
+    }
+}

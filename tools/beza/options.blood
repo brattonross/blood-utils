@@ -71,6 +71,9 @@ pub enum SortKey {
     Ext,
     Size,
     Modified,
+    Accessed,
+    Changed,
+    Created,
     Inode,
     Type,
     None,
@@ -191,9 +194,9 @@ priv fn parse_sort(text: str) -> SortKey fails { Fault } {
     else if text == "ext" || text == "extension" { .Ext }
     else if text == "size" { .Size }
     else if text == "date" || text == "time" || text == "modified" || text == "mod" || text == "age" { .Modified }
-    else if text == "accessed" || text == "acc" { .Modified }
-    else if text == "changed" || text == "ch" { .Modified }
-    else if text == "created" || text == "cr" { .Modified }
+    else if text == "accessed" || text == "acc" { .Accessed }
+    else if text == "changed" || text == "ch" { .Changed }
+    else if text == "created" || text == "cr" { .Created }
     else if text == "inode" { .Inode }
     else if text == "type" { .Type }
     else if text == "none" { .None }
@@ -334,7 +337,7 @@ priv fn apply_short(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { 
             set_short_value(c, pair.0, mut o, a[0u64..j + 1u64].clone())?
             return pair.1
         } else {
-            let one: str = a[j..j + 1u64].clone()
+            let one: str = std.text.from_scalar(c.to_u32())
             fail Fault.Usage { msg: "beza: unknown option '-$one'" }
         }
     }
@@ -384,7 +387,7 @@ priv fn apply_long(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { F
     else if a == "--dereference" { o.deref = true; i }
     else if a == "--no-quotes" || a == "--short-nix" || a == "--no-git" || a == "--git" || a == "--git-ignore" || a == "--total-size" || a == "--no-icons" || a == "--no-color" || a == "--stdin" { i }
     else if a == "--classify" {
-        if i < args.len() && is_when_word(args[i]) {
+        if i < args.len() && !args[i].starts_with("-") {
             o.classify = parse_when(args[i], "--classify")?
             i + 1u64
         } else {
@@ -395,7 +398,7 @@ priv fn apply_long(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { F
         o.classify = parse_when(a[11u64..a.len()].clone(), "--classify")?
         i
     } else if a == "--icons" {
-        if i < args.len() && is_when_word(args[i]) {
+        if i < args.len() && !args[i].starts_with("-") {
             o.icons = parse_when(args[i], "--icons")?
             i + 1u64
         } else {
@@ -406,7 +409,7 @@ priv fn apply_long(args: [str], a: str, i: u64, mut o: Options) -> u64 fails { F
         o.icons = parse_when(a[8u64..a.len()].clone(), "--icons")?
         i
     } else if a == "--color" {
-        if i < args.len() && is_when_word(args[i]) {
+        if i < args.len() && !args[i].starts_with("-") {
             o.color = parse_color_when(args[i])?
             i + 1u64
         } else {

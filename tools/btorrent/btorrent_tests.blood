@@ -41,6 +41,62 @@ test "torrent parsing and piece verification" {
     let res: (u64, u64, u64) = verify_data(t, bad.view_of())
     assert res.2 == 1u64
 }
+
+test "bencode rejects trailing data and excessive nesting" {
+    let simple: Result<Value, Error> = try { .Ok(parse(std.bytes.of_str("i1e").view_of())?) } catch { e => .Err(e) }
+    assert simple is .Ok(_)
+    let trailing: Result<Value, Error> = try { .Ok(parse(std.bytes.of_str("i1eGARBAGE").view_of())?) } catch { e => .Err(e) }
+    assert trailing is .Err(_)
+    let deep: Vec<u8> = Vec.with_capacity(1200u64)
+    for _ in 0..600u64 { deep.push(108u8) }
+    deep.push(48u8)
+    deep.push(58u8)
+    for _ in 0..600u64 { deep.push(101u8) }
+    let nested: Result<Value, Error> = try { .Ok(parse(deep.view_of())?) } catch { e => .Err(e) }
+    assert nested is .Err(_)
+}
+
+test "torrent rejects piece counts inconsistent with length" {
+    let pieces: Vec<u8> = []
+    for b in std.crypto.sha1(std.bytes.of_str("ABCD").view_of()) { pieces.push(b) }
+    let info_entries: Vec<(Vec<u8>, Value)> = [
+        (std.bytes.of_str("length"), Value.Int(8i64)),
+        (std.bytes.of_str("name"), Value.Bytes(std.bytes.of_str("f.bin"))),
+        (std.bytes.of_str("piece length"), Value.Int(4i64)),
+        (std.bytes.of_str("pieces"), Value.Bytes(pieces.clone())),
+    ]
+    let info: Value = Value.Dict(info_entries)
+    let top: Vec<(Vec<u8>, Value)> = [(std.bytes.of_str("info"), info)]
+    let fewer_bytes: Vec<u8> = encode(Value.Dict(top))
+    let fewer: Result<Torrent, Error> = try { .Ok(parse_torrent(fewer_bytes.view_of())?) } catch { e => .Err(e) }
+    assert fewer is .Err(_)
+    let extra_pieces: Vec<u8> = []
+    for _ in 0..3u64 {
+        for b in std.crypto.sha1(std.bytes.of_str("ABCD").view_of()) { extra_pieces.push(b) }
+    }
+    let extra_entries: Vec<(Vec<u8>, Value)> = [
+        (std.bytes.of_str("length"), Value.Int(4i64)),
+        (std.bytes.of_str("name"), Value.Bytes(std.bytes.of_str("f.bin"))),
+        (std.bytes.of_str("piece length"), Value.Int(4i64)),
+        (std.bytes.of_str("pieces"), Value.Bytes(extra_pieces)),
+    ]
+    let extra_info: Value = Value.Dict(extra_entries)
+    let extra_top: Vec<(Vec<u8>, Value)> = [(std.bytes.of_str("info"), extra_info)]
+    let extra_bytes: Vec<u8> = encode(Value.Dict(extra_top))
+    let extra: Result<Torrent, Error> = try { .Ok(parse_torrent(extra_bytes.view_of())?) } catch { e => .Err(e) }
+    assert extra is .Err(_)
+}
+
+test "verify_data does not trap on extra piece hashes" {
+    let pieces: Vec<u8> = []
+    for _ in 0..3u64 {
+        for b in std.crypto.sha1(std.bytes.of_str("ABCD").view_of()) { pieces.push(b) }
+    }
+    let t: Torrent = Torrent { length: 4u64, piece_length: 4u64, pieces }
+    let res: (u64, u64, u64) = verify_data(t, std.bytes.of_str("ABCD").view_of())
+    assert res.1 == 3u64 && res.2 == 2u64
+}
+
 priv fn fuzz_bytes(mut t: std.Tape) -> Vec<u8> {
     let alphabet: str = "0123456789:iedlaex-"
     let n: u64 = t.pick(96u64)

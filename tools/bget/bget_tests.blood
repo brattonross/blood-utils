@@ -30,6 +30,26 @@ test "basename_from_url handles paths, queries and empty names" {
     assert basename_from_url("http://a/") == "index.html"
     assert basename_from_url("http://a") == "a"
 }
+test "fetch_response follows HTTP redirects" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let headers: http.ClientHeaders = http.ClientHeaders.new()
+        headers.set("Location", "/final")?
+        let route: http.StubRoute = http.StubRoute.ok(
+            http.Method.Get,
+            http.StubMatch.Exact { path: "/start" },
+            302u16,
+            move headers,
+            Vec.new<u8>(),
+        )
+        http.ClientStubCtrl.add_route(route)
+        http.ClientStubCtrl.on_get("/final", 200u16, "redirected")
+        let req: http.ClientRequest = http.ClientRequest.get("https://example.test/start")
+        let resp: http.ClientResponse = fetch_response(req)?
+        assert resp.status == 200u16
+        assert resp.text()? == "redirected"
+    }
+}
+
 priv fn fuzz_text(mut t: std.Tape) -> str {
     let alphabet: str = "abcXYZ012-._~:/?#[]@!$&'()*+,;=% "
     let n: u64 = t.pick(48u64)

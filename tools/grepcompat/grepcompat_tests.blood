@@ -68,3 +68,103 @@ test "translate converts GNU BRE patterns, includes, exclude-dirs and -I" {
     let k: Vec<str> = translate(words(["\\(foo\\) \\1", "f"]))
     assert k.len() == 3u64 && k[0] == "-P" && k[1] == "(foo) \\1" && k[2] == "f"
 }
+
+test "preflight rejects missing operands and unsupported forms" {
+    let m1: Option<str> = preflight_error(words(["-e"]))
+    assert m1 is .Some(msg) && msg.contains("requires an argument")
+    let m2: Option<str> = preflight_error(words(["--regexp"]))
+    assert m2 is .Some(msg) && msg.contains("requires an argument")
+    let m3: Option<str> = preflight_error(words(["-d", "skip", "foo"]))
+    assert m3 is .Some(msg) && msg.contains("unsupported")
+    let m4: Option<str> = preflight_error(words(["-Dskip", "foo"]))
+    assert m4 is .Some(msg) && msg.contains("unsupported")
+    let m5: Option<str> = preflight_error(words(["-I", "foo"]))
+    assert m5 is .Some(msg) && msg.contains("unsupported")
+    let m6: Option<str> = preflight_error(words(["--binary-files=without-match", "foo"]))
+    assert m6 is .Some(msg) && msg.contains("unsupported")
+    assert preflight_error(words(["-e", "foo", "f"])).is_none()
+    assert preflight_error(words(["--regexp=foo", "f"])).is_none()
+    assert preflight_error(words(["--binary-files=text", "foo", "f"])).is_none()
+    assert preflight_error(words(["--", "-e"])).is_none()
+}
+
+test "file operands exclude pattern and option values" {
+    assert collect_file_operands(words(["foo", "a", "b"]), false) == words(["a", "b"])
+    assert collect_file_operands(words(["-e", "foo", "a", "b"]), true) == words(["a", "b"])
+    assert collect_file_operands(words(["-m", "2", "foo", "-", "b"]), false) == words(["-", "b"])
+    assert collect_file_operands(words(["--max-count=2", "foo", "a"]), false) == words(["a"])
+    assert collect_file_operands(words(["--include", "*.txt", "-r", "foo", "dir"]), false) == words(["dir"])
+}
+
+test "operand_is_dir detects directories only for existing dirs" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("grepcompat-dir")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/d")?
+        std.sys.write_text("$root/f", "x")?
+        assert operand_is_dir("$root/d")
+        assert !operand_is_dir("$root/f")
+        assert !operand_is_dir("$root/missing")
+    }
+}
+
+test "BRE escapes follow GNU grep rather than Rust regex classes" {
+    let a: Vec<str> = translate(words(["\\d", "f"]))
+    assert a.len() == 2u64 && a[0] == "d" && a[1] == "f"
+    let b: Vec<str> = translate(words(["\\p", "f"]))
+    assert b.len() == 2u64 && b[0] == "p" && b[1] == "f"
+    let c: Vec<str> = translate(words(["\\<foo\\>", "f"]))
+    assert c.len() == 3u64 && c[0] == "-P"
+    assert c[1] == "(?<!\\w)(?=\\w)foo(?<=\\w)(?!\\w)"
+    assert c[2] == "f"
+    let d: Vec<str> = translate(words(["\\s\\S\\w\\W", "f"]))
+    assert d.len() == 2u64 && d[0] == "\\s\\S\\w\\W"
+}
+
+test "BRE anchors are literal outside anchor positions" {
+    let a: Vec<str> = translate(words(["a$$b", "f"]))
+    assert a.len() == 2u64 && a[0] == "a\\$$b"
+    let b: Vec<str> = translate(words(["a^b", "f"]))
+    assert b.len() == 2u64 && b[0] == "a\\^b"
+    let c: Vec<str> = translate(words(["^foo$$", "f"]))
+    assert c.len() == 2u64 && c[0] == "^foo$$"
+    let d: Vec<str> = translate(words(["$$foo", "f"]))
+    assert d.len() == 2u64 && d[0] == "\\$$foo"
+    let e: Vec<str> = translate(words(["\\(^a$$\\)", "f"]))
+    assert e.len() == 2u64 && e[0] == "(^a$$)"
+    let g: Vec<str> = translate(words(["a\\|^b", "f"]))
+    assert g.len() == 2u64 && g[0] == "a|^b"
+}
+
+test "basic pattern files are translated line by line" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("grepcompat-patfile")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let pats: str = "$root/pats"
+        std.sys.write_text(pats, "foo\\|bar\nbaz\n")?
+        let out: Vec<str> = expand_basic_pattern_files(words(["-f", pats, "f"]))?
+        assert out.len() == 5u64
+        assert out[0] == "-e" && out[1] == "foo|bar"
+        assert out[2] == "-e" && out[3] == "baz"
+        assert out[4] == "f"
+        let pcre: str = "$root/pcre"
+        std.sys.write_text(pcre, "\\<x\\>\n")?
+        let out2: Vec<str> = expand_basic_pattern_files(words(["-f", pcre, "f"]))?
+        assert out2[0] == "-P"
+        assert out2[1] == "-e"
+        assert out2[2].contains("(?<!\\w)")
+        let empty: str = "$root/empty"
+        std.sys.write_text(empty, "")?
+        let out3: Vec<str> = expand_basic_pattern_files(words(["-f", empty.clone(), "f"]))?
+        assert out3.len() == 3u64 && out3[0] == "-f" && out3[1] == empty && out3[2] == "f"
+    }
+}
+
+test "without-match exit status maps bgrep status to GNU grep" {
+    assert map_without_match_status(1u8, 0u8) == 0u8
+    assert map_without_match_status(0u8, 0u8) == 0u8
+    assert map_without_match_status(0u8, 1u8) == 1u8
+    assert map_without_match_status(2u8, 0u8) == 2u8
+}

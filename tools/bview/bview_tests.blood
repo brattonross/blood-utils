@@ -12,17 +12,30 @@ test "options parse pages, searches and flags" {
     assert parse_options(["a.pdf", "b.pdf"]).error is .Some(_)
 }
 
-test "split_pages and case-insensitive search" {
-    let text: str = "Alpha\nBeta\n\u{c}Gamma\nbeta two\n\u{c}"
-    let pages: Vec<str> = split_pages(text)
-    assert pages.len() == 2u64
-    assert pages[0] == "Alpha\nBeta\n"
-    assert pages[1] == "Gamma\nbeta two\n"
-    let hits: Vec<(u64, str)> = find_lines(text, "BETA")
+test "page search matches lines and page numbers" {
+    let pages: Vec<str> = []
+    pages.push("Alpha\nBeta\n")
+    pages.push("Gamma\nbeta two\n")
+    let hits: Vec<(u64, str)> = find_lines_pages(pages.view_of(), "BETA")
     assert hits.len() == 2u64
     assert hits[0].0 == 1u64 && hits[0].1 == "Beta"
     assert hits[1].0 == 2u64 && hits[1].1 == "beta two"
 }
+
+test "pdf page extraction preserves literal form feed inside text" {
+    let data: Vec<u8> = std.bytes.of_str("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 43 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello\\fWorld) Tj ET\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000290 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n383\n%%EOF\n")
+    let pages: Vec<str> = match extract_pdf_pages(data.view_of()) {
+        .Ok(v) => v,
+        .Err(_) => [],
+    }
+    assert pages.len() == 1u64
+    assert pages[0] == "Hello\u{c}World"
+    let hits: Vec<(u64, str)> = find_lines_pages(pages.view_of(), "WORLD")
+    assert hits.len() == 1u64 && hits[0].0 == 1u64
+    assert strip_page_terminator("abc\n\u{c}") == "abc"
+    assert strip_page_terminator("a\u{c}b\n\u{c}") == "a\u{c}b"
+}
+
 priv fn fuzz_text(mut t: std.Tape, max: u64) -> str {
     let alphabet: str = "abcXYZ012 \n\t\u{c}[]()-_.:/%\\"
     let n: u64 = t.pick(max)
@@ -39,10 +52,9 @@ test "fuzz: tape-driven text extraction and options never trap" (seed: u64, mut 
     ]
     for _ in 0..8u64 {
         let raw: str = fuzz_text(mut t, 64u64)
-        let _ = normalize_text(raw)
-        let pages: Vec<str> = split_pages(raw)
+        let pages: Vec<str> = raw.split("\u{c}")
         let needle: str = fuzz_text(mut t, 16u64)
-        let hits: Vec<(u64, str)> = find_lines(raw, needle)
+        let hits: Vec<(u64, str)> = find_lines_pages(pages.view_of(), needle)
         for h in hits {
             assert h.0 >= 1u64 && h.0 <= pages.len()
         }
@@ -62,9 +74,9 @@ test "fuzz: tape-driven text extraction and options never trap" (seed: u64, mut 
             bytes.push_str("%PDF-1.7\n")
         }
         for _ in 0..blen { bytes.push(t.pick(256u64).to_u8()) }
-        let res: Result<str, str> = extract_pdf(bytes.view_of())
-        if res is .Ok(text) {
-            assert text.len() >= 0u64
+        let res: Result<Vec<str>, str> = extract_pdf_pages(bytes.view_of())
+        if res is .Ok(pages) {
+            assert pages.len() >= 0u64
         } else {
             assert res is .Err(_)
         }

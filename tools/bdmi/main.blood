@@ -20,10 +20,11 @@ pub struct Field {
     pub file: str,
 }
 
-pub const FIELDS: [Field; 23] = [
+pub const FIELDS: [Field; 24] = [
     Field { name: "bios-vendor", file: "bios_vendor" },
     Field { name: "bios-version", file: "bios_version" },
     Field { name: "bios-release-date", file: "bios_date" },
+    Field { name: "bios-revision", file: "bios_release" },
     Field { name: "system-manufacturer", file: "sys_vendor" },
     Field { name: "system-product-name", file: "product_name" },
     Field { name: "system-version", file: "product_version" },

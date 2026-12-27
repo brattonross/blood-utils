@@ -162,6 +162,7 @@ fn run_updates(c: Cli) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             return 1u8
         },
     }
+    if updates.len() == 0u64 { return 2u8 }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
     for u in updates {
         out.push_str("${u.name} ${u.old_version} -> ${u.new_version}\n")

@@ -403,3 +403,156 @@ done
         assert std.text.split(logged, "add -- ").len() == 2u64
     }
 }
+
+priv fn harden_invalid_db_bytes() -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("1000\t0000001.00\t/a\n")
+    out.push(255u8)
+    out.push(10u8)
+    let tail: Vec<u8> = std.bytes.of_str("2000\t0000002.00\t/b\n")
+    for b in tail { out.push(b) }
+    out
+}
+
+test "doctor repair salvages valid lines around invalid UTF-8 and backs up raw bytes" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bcd-utf8")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        std.sys.Fs.make_dir_all(data)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("BCD_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Env.Test.unset("BCD_MAXAGE")
+        std.sys.Env.Test.unset("BCD_EXCLUDE_DIRS")
+        std.sys.Env.Test.unset("BCD_RESOLVE_SYMLINKS")
+        std.sys.Fs.write("$data/db.txt", harden_invalid_db_bytes())?
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(harden_words(["doctor"]), 2000u64) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("invalid UTF-8")
+        assert !std.sys.Fs.exists("$data/db.txt.bak")?
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(harden_words(["doctor", "--repair"]), 2000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("repaired: 2 entries kept, 1 malformed lines dropped")
+        let backup: Vec<u8> = std.sys.Fs.read("$data/db.txt.bak")?
+        let expected: Vec<u8> = harden_invalid_db_bytes()
+        assert std.bytes.eq(backup.view_of(), expected.view_of())
+        let entries: Vec<Entry> = parse_db(std.sys.Fs.read_text("$data/db.txt")?)?
+        assert entries.len() == 2u64
+        assert entries[0].path == "/a" && entries[1].path == "/b"
+    }
+}
+
+test "remove drops duplicate database entries" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bcd-dup")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        let a: str = "$root/a"
+        std.sys.Fs.make_dir_all(data)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Env.Test.set("BCD_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Env.Test.unset("BCD_MAXAGE")
+        std.sys.Env.Test.unset("BCD_EXCLUDE_DIRS")
+        std.sys.Env.Test.unset("BCD_RESOLVE_SYMLINKS")
+        std.sys.write_text("$data/db.txt", "1000\t0000001.00\t$a\n2000\t0000002.00\t$a\n")?
+        assert run_at(harden_words(["remove", a.clone()]), 2000u64) == 0u8
+        assert std.sys.Fs.read_text("$data/db.txt")? == ""
+    }
+}
+
+test "resolve symlinks canonicalizes remove and query filters" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        if std.os.target() is .Windows { return }
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bcd-sym")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let data: str = "$root/data"
+        let home: str = "$root/home"
+        let target: str = "$root/real/sub"
+        let link: str = "$root/link"
+        std.sys.Fs.make_dir_all(target)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.symlink(target, link)?
+        std.sys.Env.Test.set("BCD_DATA_DIR", data)
+        std.sys.Env.Test.set("HOME", home)
+        std.sys.Env.Test.set("BCD_RESOLVE_SYMLINKS", "1")
+        std.sys.Env.Test.unset("BCD_MAXAGE")
+        std.sys.Env.Test.unset("BCD_EXCLUDE_DIRS")
+        assert run_at(harden_words(["add", link.clone()]), 1000u64) == 0u8
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_at(harden_words(["query", "--base-dir", link.clone()]), 1000u64) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "$target\n"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert run_at(harden_words(["query", "--base-dir", link.clone(), "--exclude", link.clone()]), 1000u64) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("already in the only match")
+        assert run_at(harden_words(["remove", link.clone()]), 1000u64) == 0u8
+        assert std.sys.Fs.read_text("$data/db.txt")? == ""
+    }
+}
+
+test "fish prompt hook records a directory once while staying in it" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemProcess, std.os.Libc } {
+        if std.os.target() is .Windows { return }
+        let fish_program: Option<str> = std.sys.which("fish", std.sys.WhichMode.AllowScripts)
+        let env_program: Option<str> = std.sys.which("env", std.sys.WhichMode.AllowScripts)
+        if fish_program is Option.None || env_program is Option.None { return }
+        let fish_path: str = match fish_program {
+            Option.Some { value } => value,
+            Option.None => return,
+        }
+        let env_path: str = match env_program {
+            Option.Some { value } => value,
+            Option.None => return,
+        }
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bcd-fishprompt")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = td.path()
+        let bin: str = "$root/bin"
+        let log: str = "$root/bcd.log"
+        let init_path: str = "$root/init.fish"
+        let home: str = "$root/home"
+        let a: str = "$root/a"
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(a)?
+        let fake_bcd: str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$LOG"
+"#
+        harden_write_script("$bin/bcd", fake_bcd)?
+        std.sys.Fs.write(init_path, std.bytes.of_str(render_fish("prompt")))?
+        let script: str = r#"source "$INIT"
+cd "$A"
+emit fish_prompt
+emit fish_prompt
+emit fish_prompt
+set -l tries 0
+while test $tries -lt 500
+    if test -f "$LOG"
+        break
+    end
+    sleep 0.01
+    set tries (math $tries + 1)
+end
+"#
+        let cmd: std.sys.Command = std.sys.command(env_path)
+        std.sys.arg(mut cmd, "PATH=$bin:/usr/bin:/bin")
+        std.sys.arg(mut cmd, "HOME=$home")
+        std.sys.arg(mut cmd, "LOG=$log")
+        std.sys.arg(mut cmd, "INIT=$init_path")
+        std.sys.arg(mut cmd, "A=$a")
+        std.sys.arg(mut cmd, fish_path)
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, script)
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        assert out.status == std.sys.Exit.Code { code: 0u8 }
+        let logged: str = std.sys.Fs.read_text(log)?
+        assert logged.contains("add -- $a")
+        assert std.text.split(logged, "\n").len() == 2u64
+    }
+}

@@ -50,15 +50,18 @@ pub fn parse_options(words: [str]) -> Options {
     let o: Options = Options {}
     let i: u64 = 0u64
     let positional: Vec<str> = []
+    let after_dash: bool = false
     while i < words.len() {
         let a: str = words[i]
-        if a == "-h" || a == "--help" {
+        if !after_dash && a == "--" {
+            after_dash = true
+        } else if !after_dash && (a == "-h" || a == "--help") {
             o.help = true
-        } else if a == "-v" || a == "--version" {
+        } else if !after_dash && (a == "-v" || a == "--version") {
             o.version = true
-        } else if a == "-w" || a == "--where" {
+        } else if !after_dash && (a == "-w" || a == "--where") {
             o.where = true
-        } else if a.starts_with("-") && a.len() > 1u64 {
+        } else if !after_dash && a.starts_with("-") && a.len() > 1u64 {
             o.error = .Some("unknown option: ${a}")
             break
         } else {
@@ -135,14 +138,57 @@ fn decompress_zst(data: [u8]) -> Option<Vec<u8>> {
     match res { .Ok(v) => .Some(v), .Err(_) => .None }
 }
 
-pub fn read_page(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
-    if path.ends_with(".gz") {
-        let res: Result<Vec<u8>, std.compress.gzip.Error> = try { .Ok(std.compress.gzip.decompress(data.view_of(), 67_108_864u64)?) } catch { e => .Err(e) }
-        return match res { .Ok(v) => .Some(v), .Err(_) => .None }
+fn first_so_target(data: [u8]) -> Option<str> {
+    let n: u64 = data.len()
+    if n < 4u64 || data[0] != 46u8 || data[1] != 115u8 || data[2] != 111u8 { return .None }
+    if data[3] != 32u8 && data[3] != 9u8 { return .None }
+    let start: u64 = 3u64
+    while start < n && (data[start] == 32u8 || data[start] == 9u8) { start += 1u64 }
+    let mut_end: u64 = start
+    while mut_end < n && data[mut_end] != 10u8 && data[mut_end] != 13u8 { mut_end += 1u64 }
+    let trim_end: u64 = mut_end
+    let end: u64 = trim_end
+    while end > start && (data[end - 1u64] == 32u8 || data[end - 1u64] == 9u8) { end -= 1u64 }
+    if end <= start { return .None }
+    .Some(std.text.from_utf8_lossy(data[start..end]))
+}
+
+fn resolve_so_target(path: str, target: str) -> Option<str> needs { std.sys.Fs } {
+    let base: str = if std.path.is_abs(target) {
+        target.clone()
+    } else {
+        let dir: str = std.path.parent(path) ?? "/"
+        let root: str = std.path.parent(dir) ?? "/"
+        std.path.join(root, target)
     }
-    if path.ends_with(".zst") { return decompress_zst(data.view_of()) }
-    .Some(data)
+    if path_exists(base) { return .Some(base) }
+    if path_exists("${base}.gz") { return .Some("${base}.gz") }
+    if path_exists("${base}.zst") { return .Some("${base}.zst") }
+    .None
+}
+
+priv fn read_page_depth(path: str, depth: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if depth > 16u64 { return .None }
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let decoded: Vec<u8> = if path.ends_with(".gz") {
+        let res: Result<Vec<u8>, std.compress.gzip.Error> = try { .Ok(std.compress.gzip.decompress(data.view_of(), 67_108_864u64)?) } catch { e => .Err(e) }
+        match res { .Ok(v) => v, .Err(_) => return .None }
+    } else if path.ends_with(".zst") {
+        match decompress_zst(data.view_of()) { .Some(v) => v, .None => return .None }
+    } else {
+        data
+    }
+    match first_so_target(decoded.view_of()) {
+        .Some(target) => match resolve_so_target(path, target) {
+            .Some(next) => read_page_depth(next, depth + 1u64),
+            .None => .None,
+        },
+        .None => .Some(decoded),
+    }
+}
+
+pub fn read_page(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    read_page_depth(path, 0u64)
 }
 
 pub fn page_width() -> u64 needs { std.sys.Env } {

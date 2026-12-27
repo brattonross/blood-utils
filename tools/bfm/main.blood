@@ -135,6 +135,40 @@ fn sanitize_lines(text: str, limit: u64) -> Vec<str> {
     out
 }
 
+fn read_preview(path: str, limit: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let opened: Result<std.os.Fd, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)?)
+    } catch {
+        e => .Err(e),
+    }
+    let fd: std.os.Fd = match opened {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat_res: Result<std.sys.Stat, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.stat_fd(fd)?)
+    } catch {
+        e => .Err(e),
+    }
+    let st: std.sys.Stat = match stat_res {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    if !(st.kind is std.sys.FileKind.File) { return .None }
+    let want: u64 = if st.len < limit { st.len } else { limit }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(want)
+    let read_res: Result<u64, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.read_at(fd, 0u64, want, mut out)?)
+    } catch {
+        e => .Err(e),
+    }
+    match read_res {
+        .Ok(_) => .Some(out),
+        .Err(_) => .None,
+    }
+}
+
 pub fn refresh_preview(mut u: Ui) needs { std.sys.Fs } {
     u.preview.clear()
     let sel: Option<Entry> = selected_entry(u)
@@ -147,14 +181,9 @@ pub fn refresh_preview(mut u: Ui) needs { std.sys.Fs } {
         return
     }
     let path: str = std.path.join(u.cwd, e.name)
-    let data_res: Result<std.bytes.Bytes, std.sys.IoError> = try {
-        .Ok(std.sys.Fs.read_regular_bounded(path, 65_536u64)?)
-    } catch {
-        e => .Err(e),
-    }
-    let data: std.bytes.Bytes = match data_res {
-        .Ok(v) => v,
-        .Err(_) => {
+    let data: std.bytes.Bytes = match read_preview(path, 65_536u64) {
+        .Some(v) => v,
+        .None => {
             u.preview.push("[unreadable]")
             return
         },
@@ -190,8 +219,20 @@ pub fn load_dir(mut u: Ui, path: str) needs { std.sys.Fs } {
     let next: Vec<Entry> = Vec.with_capacity(entries.len())
     for de in entries {
         if de.name == "." || de.name == ".." { continue }
-        let is_dir: bool = de.kind is std.sys.FileKind.Dir
         let is_link: bool = de.kind is std.sys.FileKind.Symlink
+        let is_dir: bool = de.kind is std.sys.FileKind.Dir
+        if is_link {
+            let full: str = std.path.join(path, de.name)
+            let followed: Result<std.sys.Stat, std.sys.IoError> = try {
+                .Ok(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))?)
+            } catch {
+                e => .Err(e),
+            }
+            match followed {
+                .Ok(st) => if st.kind is std.sys.FileKind.Dir { is_dir = true },
+                .Err(_) => (),
+            }
+        }
         next.push(Entry { name: de.name.clone(), is_dir, is_link })
     }
     next.sort_by(|a: Entry, b: Entry| -> std.Ordering { entry_order(a, b) })
@@ -202,9 +243,23 @@ pub fn load_dir(mut u: Ui, path: str) needs { std.sys.Fs } {
     refresh_preview(mut u)
 }
 
+pub fn resolve_start_path(path: str) -> str needs { std.sys.Fs } {
+    let base: str = if path.len() == 0u64 { "." } else { path.clone() }
+    let resolved: Result<str, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.resolve(base)?)
+    } catch {
+        e => .Err(e),
+    }
+    match resolved {
+        .Ok(v) => v,
+        .Err(_) => base,
+    }
+}
+
 pub fn ui_new(path: str, show_hidden: bool, width: u64, height: u64) -> Ui needs { std.sys.Fs } {
-    let u: Ui = Ui { cwd: path.clone(), show_hidden, width, height }
-    load_dir(mut u, if path.len() == 0u64 { "." } else { path })
+    let start: str = resolve_start_path(path)
+    let u: Ui = Ui { cwd: start.clone(), show_hidden, width, height }
+    load_dir(mut u, start)
     u
 }
 
@@ -238,8 +293,13 @@ fn enter_selected(mut u: Ui) needs { std.sys.Fs } {
     }
 }
 
+pub fn parent_path(cwd: str) -> str {
+    let raw: str = std.path.parent(cwd) ?? cwd.clone()
+    if raw.len() == 0u64 { "." } else { raw }
+}
+
 fn go_parent(mut u: Ui) needs { std.sys.Fs } {
-    let parent: str = std.path.parent(u.cwd) ?? u.cwd.clone()
+    let parent: str = parent_path(u.cwd)
     if parent != u.cwd {
         load_dir(mut u, parent)
     }
@@ -348,8 +408,8 @@ pub fn ui_on_event(mut u: Ui, ev: terminal.Event) -> Action needs { std.sys.Fs }
     return Action.None
 }
 
-pub fn spawn_open(path: str) -> bool needs { std.sys.Process } {
-    let cmd: std.sys.Command = std.sys.command("xdg-open")
+pub fn spawn_open_with(program: str, path: str) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(program)
     std.sys.arg(mut cmd, path)
     let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
         .Ok(std.sys.spawn_io(cmd, std.sys.SpawnOptions {
@@ -358,6 +418,7 @@ pub fn spawn_open(path: str) -> bool needs { std.sys.Process } {
             stderr: std.sys.Stream.Null,
             own_group: false,
             reset_sigpipe: true,
+            detached: true,
         })?)
     } catch {
         e => .Err(e),
@@ -372,9 +433,27 @@ pub fn spawn_open(path: str) -> bool needs { std.sys.Process } {
     } catch {
         std.sys.IoError { .. } => .None,
     }
-    let _ = waited
-    std.sys.IoChild.abort(move ch)
-    true
+    match waited {
+        .Some(std.sys.Exit.Code { code }) => {
+            std.sys.IoChild.abort(move ch)
+            code == 0u8
+        },
+        .Some(_) => {
+            std.sys.IoChild.abort(move ch)
+            false
+        },
+        .None => match std.sys.IoChild.detach(move ch) {
+            std.Result.Ok { value: _ } => true,
+            std.Result.Err { error: std.sys.IoDetachError { child, error: _ } } => {
+                std.sys.IoChild.abort(move child)
+                false
+            },
+        },
+    }
+}
+
+pub fn spawn_open(path: str) -> bool needs { std.sys.Process } {
+    spawn_open_with("xdg-open", path)
 }
 
 @derive(Copy)

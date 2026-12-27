@@ -17,6 +17,38 @@ Unsupported expressions exit 2 so the find shim can fall back to GNU find.
 
 pub enum Fault { Usage { msg: str } }
 
+@derive(Copy)
+priv enum GlobKind {
+    Name,
+    Iname,
+    Path,
+}
+
+priv struct NegFilter {
+    kind: GlobKind,
+    pat: str,
+}
+
+priv struct Query {
+    bfd_opts: Vec<str> = [],
+    paths: Vec<str> = [],
+    negs: Vec<NegFilter> = [],
+    pos_kind: Option<GlobKind> = .None,
+    pos_pat: str = "",
+    print0: bool = false,
+    min_depth: Option<u64> = .None,
+    max_depth: Option<u64> = .None,
+    types: Vec<u8> = [],
+    follow: bool = false,
+}
+
+@derive(Copy)
+priv struct RootInfo {
+    mode: u16,
+    size: u64,
+    is_dir: bool,
+}
+
 priv fn write_text(s: str) -> bool needs { std.sys.Stdio } {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
     b.push_str(s)
@@ -27,51 +59,6 @@ priv fn unsupported(flag: str) -> Fault {
     Fault.Usage { msg: "unsupported find option '$flag'" }
 }
 
-priv fn path_match_glob_for_bfd(pat: str) -> Option<str> {
-    if pat.len == 0u64 || pat.starts_with("/") || pat.ends_with("/") {
-        return Option.None
-    }
-    let parts: Vec<str> = pat.split("/")
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 8u64)
-    let has_star: bool = false
-    for i in 0..parts.len() {
-        let part: str = parts[i].clone()
-        if part.len == 0u64 || part == "." || part == ".." {
-            return Option.None
-        }
-        if i > 0u64 { out.push_byte('/') }
-        if part == "*" {
-            out.push_str("**")
-            has_star = true
-        } else if part.contains("*") || part.contains("?") || part.contains("[") || part.contains("]") {
-            return Option.None
-        } else {
-            out.push_str(part)
-        }
-    }
-    if !has_star { return Option.None }
-    let s: str = std.bytes.Bytes.into_str_lossy(move out)
-    if s.starts_with("**/") {
-        Option.Some(s)
-    } else {
-        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len + 3u64)
-        b.push_str("**/")
-        b.push_str(s)
-        Option.Some(std.bytes.Bytes.into_str_lossy(move b))
-    }
-}
-
-priv fn path_glob_for_bfd(pat: str) -> str {
-    if pat.starts_with("*/") {
-        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pat.len + 1u64)
-        b.push_byte('*')
-        b.push_str(pat)
-        std.bytes.Bytes.into_str_lossy(move b)
-    } else {
-        pat.clone()
-    }
-}
-
 priv fn type_char(c: u8) -> Option<u8> {
     if c == 'f' || c == 'd' || c == 'l' || c == 'x' || c == 'e' || c == 's' || c == 'p' || c == 'b' || c == 'c' {
         .Some(c)
@@ -80,7 +67,8 @@ priv fn type_char(c: u8) -> Option<u8> {
     }
 }
 
-priv fn add_types(mut opts: Vec<str>, value: str) fails { Fault } {
+priv fn parse_type_list(value: str) -> Vec<u8> fails { Fault } {
+    let out: Vec<u8> = Vec.new()
     let i: u64 = 0u64
     let start: u64 = 0u64
     loop {
@@ -95,53 +83,59 @@ priv fn add_types(mut opts: Vec<str>, value: str) fails { Fault } {
             let Option.Some(t) = type_char(part.byte(0u64)) else {
                 fail Fault.Usage { msg: "unsupported find -type '$value'" }
             }
-            opts.push("-t")
-            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1u64)
-            b.push_byte(t)
-            opts.push(std.bytes.Bytes.into_str_lossy(move b))
+            out.push(t)
             start = i + 1u64
         }
         i += 1u64
     }
+    out
 }
 
-pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
-    let opts: Vec<str> = Vec.new()
-    let paths: Vec<str> = Vec.new()
-    let leading_follow: bool = false
+priv fn parse_depth(w: str, value: str) -> u64 fails { Fault } {
+    try {
+        std.text.parse_u64(value)?
+    } catch {
+        std.Malformed { .. } => fail Fault.Usage { msg: "find $w requires a non-negative integer" },
+        std.Overflow { .. } => fail Fault.Usage { msg: "find $w requires a non-negative integer" },
+    }
+}
+
+priv fn parse_query(words: [str]) -> Query fails { Fault } {
+    let q: Query = Query {}
     let i: u64 = 0u64
     while i < words.len {
         let w: str = words[i].clone()
         if w == "-L" {
-            leading_follow = true
+            q.follow = true
             i += 1u64
             continue
         }
         if w.starts_with("-") || w == "!" || w == "(" || w == ")" {
             break
         }
-        paths.push(w)
+        q.paths.push(w)
         i += 1u64
     }
-    if paths.len() == 0u64 {
-        paths.push(".")
+    if q.paths.len() == 0u64 {
+        q.paths.push(".")
     }
-    if leading_follow { opts.push("-L") }
-    opts.push("-H")
-    opts.push("-I")
     let have_type: bool = false
-    let have_glob: bool = false
-    let ignore_case: bool = false
-    let pattern: str = "."
-    let full_path: bool = false
     while i < words.len {
         let w: str = words[i].clone()
         if w == "-maxdepth" || w == "-mindepth" {
             if i + 1u64 >= words.len {
                 fail Fault.Usage { msg: "find $w requires a value" }
             }
-            opts.push(if w == "-maxdepth" { "-d" } else { "--min-depth" })
-            opts.push(words[i + 1u64].clone())
+            let val: str = words[i + 1u64].clone()
+            let n: u64 = parse_depth(w, val)?
+            if w == "-maxdepth" {
+                q.max_depth = .Some(n)
+                q.bfd_opts.push("-d")
+            } else {
+                q.min_depth = .Some(n)
+                q.bfd_opts.push("--min-depth")
+            }
+            q.bfd_opts.push(val)
             i += 2u64
             continue
         }
@@ -152,13 +146,21 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
             if i + 1u64 >= words.len {
                 fail Fault.Usage { msg: "find -type requires a value" }
             }
-            add_types(mut opts, words[i + 1u64])?
+            let ts: Vec<u8> = parse_type_list(words[i + 1u64])?
+            for k in 0..ts.len() {
+                let t: u8 = ts[k]
+                q.types.push(t)
+                q.bfd_opts.push("-t")
+                let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1u64)
+                b.push_byte(t)
+                q.bfd_opts.push(std.bytes.Bytes.into_str_lossy(move b))
+            }
             have_type = true
             i += 2u64
             continue
         }
         if w == "-name" || w == "-iname" {
-            if have_glob {
+            if q.pos_kind is .Some(_) {
                 fail unsupported(w)
             }
             if i + 1u64 >= words.len {
@@ -168,11 +170,8 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
             if std.bytes.find_byte(pat, 0, pat.len, '/') < pat.len {
                 fail unsupported(w)
             }
-            pattern = pat
-            have_glob = true
-            if w == "-iname" {
-                ignore_case = true
-            }
+            q.pos_pat = pat
+            q.pos_kind = if w == "-iname" { .Some(GlobKind.Iname) } else { .Some(GlobKind.Name) }
             i += 2u64
             continue
         }
@@ -189,30 +188,28 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
                 if (next == "-name" || next == "-iname") && std.bytes.find_byte(pat, 0, pat.len, '/') < pat.len {
                     fail unsupported(next)
                 }
-                if next == "-iname" { ignore_case = true }
-                opts.push("-E")
-                if next == "-path" || next == "-wholename" {
-                    opts.push(path_glob_for_bfd(pat))
+                let kind: GlobKind = if next == "-path" || next == "-wholename" {
+                    .Path
+                } else if next == "-iname" {
+                    .Iname
                 } else {
-                    opts.push(pat)
+                    .Name
                 }
+                q.negs.push(NegFilter { kind, pat })
                 i += 3u64
                 continue
             }
             fail unsupported(next)
         }
         if w == "-path" || w == "-wholename" {
-            if have_glob { fail unsupported(w) }
+            if q.pos_kind is .Some(_) {
+                fail unsupported(w)
+            }
             if i + 1u64 >= words.len {
                 fail Fault.Usage { msg: "find $w requires a value" }
             }
-            let pat: str = words[i + 1u64].clone()
-            let Option.Some(glob) = path_match_glob_for_bfd(pat) else {
-                fail unsupported(w)
-            }
-            pattern = glob
-            have_glob = true
-            full_path = true
+            q.pos_kind = .Some(GlobKind.Path)
+            q.pos_pat = words[i + 1u64].clone()
             i += 2u64
             continue
         }
@@ -224,7 +221,8 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
             continue
         }
         if w == "-print0" {
-            opts.push("-0")
+            q.print0 = true
+            q.bfd_opts.push("-0")
             i += 1u64
             continue
         }
@@ -233,7 +231,7 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
         }
         if w == "-L" || w == "-H" || w == "-P" {
             if w == "-L" {
-                opts.push("-L")
+                q.follow = true
                 i += 1u64
                 continue
             }
@@ -241,27 +239,352 @@ pub fn translate(words: [str]) -> Vec<str> fails { Fault } {
         }
         fail unsupported(w)
     }
-    let out: Vec<str> = Vec.with_capacity(opts.len() + 8u64)
-    for x in move opts {
-        out.push(x)
+    q
+}
+
+priv fn bfd_args(q: Query) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if q.follow {
+        out.push("-L")
     }
-    if ignore_case {
-        out.push("-i")
+    out.push("-H")
+    out.push("-I")
+    for x in q.bfd_opts.view_of() {
+        out.push(x.clone())
     }
-    if full_path {
-        out.push("-p")
-    }
-    if have_glob {
+    if q.pos_kind is .Some(GlobKind.Name) {
+        out.push("-s")
         out.push("-g")
-    }
-    out.push(pattern)
-    for p in move paths {
-        out.push(p)
+        out.push(q.pos_pat.clone())
+    } else if q.pos_kind is .Some(GlobKind.Iname) {
+        out.push("-i")
+        out.push("-g")
+        out.push(q.pos_pat.clone())
+    } else {
+        out.push("-s")
+        out.push(".")
     }
     out
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+priv fn translate(words: [str]) -> Vec<str> fails { Fault } {
+    let q: Query = parse_query(words)?
+    let out: Vec<str> = bfd_args(q)
+    for p in q.paths.view_of() {
+        out.push(p.clone())
+    }
+    out
+}
+
+priv fn fold_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn str_byte_eq(pc: u8, tc: u8, fold: bool) -> bool {
+    if fold { fold_byte(pc) == fold_byte(tc) } else { pc == tc }
+}
+
+priv fn base_range(path: [u8]) -> (u64, u64) {
+    let len: u64 = path.len()
+    if len == 0u64 { return (0u64, 0u64) }
+    let mut_end: u64 = len
+    while mut_end > 1u64 && path[mut_end - 1u64] == '/' { mut_end -= 1u64 }
+    if mut_end == 1u64 && path[0u64] == '/' { return (0u64, 1u64) }
+    let mut_start: u64 = mut_end
+    while mut_start > 0u64 && path[mut_start - 1u64] != '/' { mut_start -= 1u64 }
+    (mut_start, mut_end)
+}
+
+priv fn class_end(pat: str, start: u64) -> u64 {
+    let n: u64 = pat.len
+    let i: u64 = start + 1u64
+    if i >= n { return 0u64 }
+    if pat.byte(i) == '!' || pat.byte(i) == '^' { i += 1u64 }
+    if i < n && pat.byte(i) == ']' { i += 1u64 }
+    while i < n {
+        let c: u8 = pat.byte(i)
+        if c == '\\' && i + 1u64 < n {
+            i += 2u64
+            continue
+        }
+        if c == ']' { return i + 1u64 }
+        i += 1u64
+    }
+    0u64
+}
+
+priv fn class_contains(pat: str, start: u64, end: u64, ch: u8, fold: bool) -> bool {
+    let i: u64 = start + 1u64
+    let neg: bool = i < end - 1u64 && (pat.byte(i) == '!' || pat.byte(i) == '^')
+    if neg { i += 1u64 }
+    let matched: bool = false
+    if i < end - 1u64 && pat.byte(i) == ']' {
+        if str_byte_eq(']', ch, fold) { matched = true }
+        i += 1u64
+    }
+    while i < end - 1u64 {
+        let c: u8 = pat.byte(i)
+        if c == '\\' && i + 1u64 < end - 1u64 {
+            if str_byte_eq(pat.byte(i + 1u64), ch, fold) { matched = true }
+            i += 2u64
+            continue
+        }
+        if i + 2u64 < end - 1u64 && pat.byte(i + 1u64) == '-' {
+            let lo: u8 = if fold { fold_byte(pat.byte(i)) } else { pat.byte(i) }
+            let hi: u8 = if fold { fold_byte(pat.byte(i + 2u64)) } else { pat.byte(i + 2u64) }
+            let tc: u8 = if fold { fold_byte(ch) } else { ch }
+            if tc >= lo && tc <= hi { matched = true }
+            i += 3u64
+            continue
+        }
+        if str_byte_eq(c, ch, fold) { matched = true }
+        i += 1u64
+    }
+    if neg { !matched } else { matched }
+}
+
+priv fn match_atom(pat: str, pi: u64, tc: u8, fold: bool) -> Option<u64> {
+    let pc: u8 = pat.byte(pi)
+    if pc == '?' { return .Some(pi + 1u64) }
+    if pc == '\\' && pi + 1u64 < pat.len {
+        if str_byte_eq(pat.byte(pi + 1u64), tc, fold) { return .Some(pi + 2u64) }
+        return .None
+    }
+    if pc == '[' {
+        let end: u64 = class_end(pat, pi)
+        if end > pi {
+            if class_contains(pat, pi, end, tc, fold) { return .Some(end) }
+            return .None
+        }
+    }
+    if str_byte_eq(pc, tc, fold) { .Some(pi + 1u64) } else { .None }
+}
+
+priv fn glob_match_str(pat: str, text: [u8], fold: bool) -> bool {
+    let pi: u64 = 0u64
+    let ti: u64 = 0u64
+    let star_pi: Option<u64> = .None
+    let star_ti: u64 = 0u64
+    while ti < text.len() {
+        if pi < pat.len && pat.byte(pi) == '*' {
+            star_pi = .Some(pi)
+            star_ti = ti
+            pi += 1u64
+            continue
+        }
+        if pi < pat.len {
+            if match_atom(pat, pi, text[ti], fold) is .Some(np) {
+                pi = np
+                ti += 1u64
+                continue
+            }
+        }
+        if star_pi is .Some(sp) {
+            star_ti += 1u64
+            if star_ti > text.len() { return false }
+            ti = star_ti
+            pi = sp + 1u64
+            continue
+        }
+        return false
+    }
+    while pi < pat.len && pat.byte(pi) == '*' { pi += 1u64 }
+    pi == pat.len
+}
+
+priv fn path_stat_bytes(path: str, follow: bool) -> Option<std.sys.CStat> needs { std.os.Libc } {
+    let raw: Vec<u8> = std.bytes.of_str(path)
+    if follow {
+        try {
+            Option.Some(std.os.stat_bytes(raw.view_of())?)
+        } catch {
+            std.os.Errno { .. } => Option.None,
+        }
+    } else {
+        try {
+            Option.Some(std.os.lstat(path)?)
+        } catch {
+            std.os.Errno { .. } => Option.None,
+        }
+    }
+}
+
+priv fn root_info(path: str, follow: bool) -> Option<RootInfo> needs { std.os.Libc } {
+    let lst: Option<std.sys.CStat> = try {
+        Option.Some(std.os.lstat(path)?)
+    } catch {
+        std.os.Errno { .. } => Option.None,
+    }
+    let base: std.sys.CStat = match lst {
+        .Some(v) => v,
+        .None => return Option.None,
+    }
+    let st: std.sys.CStat = if follow {
+        match path_stat_bytes(path, true) {
+            .Some(v) => v,
+            .None => base,
+        }
+    } else {
+        base
+    }
+    let mode: u16 = std.sys.stat_mode(st)
+    let raw_size: i64 = std.sys.stat_size(st)
+    let size: u64 = if raw_size > 0i64 { raw_size.to_u64() } else { 0u64 }
+    Option.Some(RootInfo { mode, size, is_dir: (mode & 61440u16) == 16384u16 })
+}
+
+priv fn type_matches(t: u8, info: RootInfo) -> bool {
+    let kind: u16 = info.mode & 61440u16
+    if t == 'f' { return kind == 32768u16 }
+    if t == 'd' { return kind == 16384u16 }
+    if t == 'l' { return kind == 40960u16 }
+    if t == 'p' { return kind == 4096u16 }
+    if t == 's' { return kind == 49152u16 }
+    if t == 'b' { return kind == 24576u16 }
+    if t == 'c' { return kind == 8192u16 }
+    if t == 'x' { return kind == 32768u16 && (info.mode & 73u16) != 0u16 }
+    if t == 'e' { return info.size == 0u64 }
+    false
+}
+
+priv fn root_type_matches(types: [u8], info: RootInfo) -> bool {
+    if types.len() == 0u64 { return true }
+    for t in types {
+        if type_matches(t, info) { return true }
+    }
+    false
+}
+
+priv fn root_matches(q: Query, path: str, info: RootInfo) -> bool {
+    if q.min_depth is .Some(d) {
+        if d > 0u64 { return false }
+    }
+    if !root_type_matches(q.types.view_of(), info) { return false }
+    let raw: Vec<u8> = std.bytes.of_str(path)
+    let pb: [u8] = raw.view_of()
+    let br: (u64, u64) = base_range(pb)
+    let base: [u8] = pb[br.0..br.1]
+    if q.pos_kind is .Some(kind) {
+        let ok: bool = match kind {
+            .Name => glob_match_str(q.pos_pat, base, false),
+            .Iname => glob_match_str(q.pos_pat, base, true),
+            .Path => glob_match_str(q.pos_pat, pb, false),
+        }
+        if !ok { return false }
+    }
+    for nf in q.negs.view_of() {
+        let hit: bool = match nf.kind {
+            .Name => glob_match_str(nf.pat, base, false),
+            .Iname => glob_match_str(nf.pat, base, true),
+            .Path => glob_match_str(nf.pat, pb, false),
+        }
+        if hit { return false }
+    }
+    true
+}
+
+priv fn record_selected(q: Query, path_bytes: [u8]) -> bool {
+    if q.pos_kind is .Some(GlobKind.Path) {
+        if !glob_match_str(q.pos_pat, path_bytes, false) { return false }
+    }
+    let br: (u64, u64) = base_range(path_bytes)
+    let base: [u8] = path_bytes[br.0..br.1]
+    for nf in q.negs.view_of() {
+        let hit: bool = match nf.kind {
+            .Name => glob_match_str(nf.pat, base, false),
+            .Iname => glob_match_str(nf.pat, base, true),
+            .Path => glob_match_str(nf.pat, path_bytes, false),
+        }
+        if hit { return false }
+    }
+    true
+}
+
+priv fn filter_bfd_output(raw: [u8], delim: u8, q: Query) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len {
+        if raw[i] == delim {
+            let rec: [u8] = raw[start..i]
+            let end: u64 = trim_slashes(rec)
+            let path_bytes: [u8] = rec[0u64..end]
+            if path_bytes.len() > 0u64 && record_selected(q, path_bytes) {
+                out.push_bytes(path_bytes)
+                out.push_byte(delim)
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start < raw.len {
+        let rec: [u8] = raw[start..raw.len]
+        let end: u64 = trim_slashes(rec)
+        let path_bytes: [u8] = rec[0u64..end]
+        if path_bytes.len() > 0u64 && record_selected(q, path_bytes) {
+            out.push_bytes(path_bytes)
+            out.push_byte(delim)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn trim_slashes(rec: [u8]) -> u64 {
+    let end: u64 = rec.len()
+    while end > 1u64 && rec[end - 1u64] == '/' { end -= 1u64 }
+    end
+}
+
+priv fn status_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => 128u8 + number,
+        .Unknown => 1u8,
+    }
+}
+
+priv fn write_err_raw(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    if bytes.len() == 0u64 { return true }
+    try {
+        let _ = std.sys.Stdio.write_err_bytes(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn write_out_raw(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    if bytes.len() == 0u64 { return true }
+    try {
+        let _ = std.sys.Stdio.write_out(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn run_bfd_path(bfd: str, q: Query, path: str) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(bfd)
+    for a in bfd_args(q).view_of() {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.arg(mut cmd, path)
+    let out: std.sys.BytesOutput = try {
+        std.sys.run_bytes(cmd, std.u64.MAX)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("findcompat: failed to run bfd")
+            return 127u8
+        },
+    }
+    let _ = write_err_raw(out.stderr.view_of())
+    let delim: u8 = if q.print0 { 0u8 } else { '\n' }
+    let filtered: Vec<u8> = filter_bfd_output(out.stdout.view_of(), delim, q)
+    if !write_out_raw(filtered.view_of()) { return 1u8 }
+    status_code(out.status)
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys, std.sys.Process, std.os.Libc } {
     if args.len() > 0u64 {
         let first: str = args[0u64].clone()
         if first == "-h" || first == "--help" { return if write_text(HELP) { 0u8 } else { 1u8 } }
@@ -271,31 +594,41 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
         std.sys.Stdio.eprintln("findcompat: bfd not found in PATH")
         return 127u8
     }
-    let words: Vec<str> = try {
-        translate(args.view_of())?
+    let q: Query = try {
+        parse_query(args.view_of())?
     } catch {
         Fault.Usage { msg } => {
             std.sys.Stdio.eprintln("findcompat: $msg")
             return 2u8
         },
     }
-    let argv: Vec<str> = Vec.with_capacity(words.len() + 1u64)
-    argv.push("bfd")
-    for w in move words {
-        argv.push(w)
+    let delim: u8 = if q.print0 { 0u8 } else { '\n' }
+    let exit_code: u8 = 0u8
+    for p in q.paths.view_of() {
+        let info_opt: Option<RootInfo> = root_info(p, q.follow)
+        let Option.Some(info) = info_opt else {
+            std.sys.Stdio.eprintln("findcompat: $p: No such file or directory")
+            if exit_code == 0u8 { exit_code = 1u8 }
+            continue
+        }
+        if root_matches(q, p, info) {
+            let raw: Vec<u8> = std.bytes.of_str(p)
+            let rec: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 1u64)
+            rec.push_bytes(raw.view_of())
+            rec.push_byte(delim)
+            if !write_out_raw(rec.view_of()) { return 1u8 }
+        }
+        if info.is_dir {
+            let code: u8 = run_bfd_path(bfd, q, p)
+            if code != 0u8 && exit_code == 0u8 { exit_code = code }
+        }
     }
-    let env: std.sys.EnvMap = std.sys.Env.snapshot()
-    std.sys.exec_replace(bfd, argv, env) catch {
-        std.os.Errno { code } => {
-            std.sys.Stdio.eprintln("findcompat: exec bfd: ${(std.os.Errno { code }).message()}")
-            return 127u8
-        },
-    }
-    0u8
+    exit_code
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        std.sys.Process.ignore_sigpipe()
         let args: Vec<str> = std.os.args()
         run(args)
     }

@@ -24,8 +24,17 @@ fn clamp_timespec(ts: std.os.Timespec) -> i64 {
     ts.sec * 1_000_000_000i64 + ts.nsec
 }
 
-pub fn load_entry(name: str, path: str, want_target: bool) -> Entry needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
-    let st: std.sys.CStat = std.os.lstat(path)?
+priv fn path_stat(path: str, deref: bool) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno } {
+    if deref {
+        let raw: Vec<u8> = std.bytes.of_str(path)
+        std.os.stat_bytes(raw.view_of())?
+    } else {
+        std.os.lstat(path)?
+    }
+}
+
+priv fn load_entry(name: str, path: str, want_target: bool, deref: bool) -> Entry needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let st: std.sys.CStat = path_stat(path, deref)?
     let mode: u16 = std.sys.stat_mode(st)
     let kind: Kind = mode_kind(mode)
     let raw_size: i64 = std.sys.stat_size(st)
@@ -113,6 +122,29 @@ pub fn list_dir(dir: str, opts: Options) -> (Vec<Entry>, bool) needs { std.sys.F
         },
     }
     let had_error: bool = false
+    if opts.show_dots() && !opts.only_files {
+        let dot_ok: bool = try {
+            entries.push(load_entry(".", dir, true, opts.deref)?)
+            true
+        } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("beza: $dir: ${(std.os.Errno { code }).message()}")
+                had_error = true
+                false
+            },
+        }
+        let parent: str = std.path.join(dir, "..")
+        if dot_ok {
+            try {
+                entries.push(load_entry("..", parent, true, opts.deref)?)
+            } catch {
+                std.os.Errno { code } => {
+                    std.sys.Stdio.eprintln("beza: $parent: ${(std.os.Errno { code }).message()}")
+                    had_error = true
+                },
+            }
+        }
+    }
     for de in listed {
         let name: str = de.name.clone()
         if !opts.include_hidden() && name.len() > 0u64 && name.byte(0u64) == '.' { continue }
@@ -122,7 +154,7 @@ pub fn list_dir(dir: str, opts: Options) -> (Vec<Entry>, bool) needs { std.sys.F
         if ignored(name, opts.ignore_globs.view_of()) { continue }
         let path: str = std.path.join(dir, name)
         let got: Option<Entry> = try {
-            .Some(load_entry(name, path, true)?)
+            .Some(load_entry(name, path, true, opts.deref)?)
         } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("beza: $path: ${(std.os.Errno { code }).message()}")
@@ -178,6 +210,9 @@ pub fn compare_entries(a: Entry, b: Entry, opts: Options) -> std.Ordering {
             let tb: i64 = b.time_ns(opts.time_field) ?? 0i64
             ta.cmp(tb).then(cmp_ci(a.name, b.name))
         },
+        .Accessed => a.atime_ns.cmp(b.atime_ns).then(cmp_ci(a.name, b.name)),
+        .Changed => a.ctime_ns.cmp(b.ctime_ns).then(cmp_ci(a.name, b.name)),
+        .Created => (a.birth_ns ?? 0i64).cmp(b.birth_ns ?? 0i64).then(cmp_ci(a.name, b.name)),
         .Inode => a.inode.cmp(b.inode),
         .Type => kind_rank(a.kind).cmp(kind_rank(b.kind)).then(cmp_ci(a.name, b.name)),
         .None => .Equal,

@@ -89,6 +89,11 @@ pub fn parse_torrent(data: [u8]) -> Torrent fails { Error } {
     if t.piece_length == 0u64 || t.pieces.len() == 0u64 || t.pieces.len() % 20u64 != 0u64 {
         fail Error { message: "invalid piece metadata" }
     }
+    let expected_pieces: u64 = t.pieces.len() / 20u64
+    let required_pieces: u64 = if t.length == 0u64 { 1u64 } else { (t.length - 1u64) / t.piece_length + 1u64 }
+    if expected_pieces != required_pieces {
+        fail Error { message: "piece count does not match length and piece length" }
+    }
     t
 }
 
@@ -101,6 +106,10 @@ pub fn verify_data(t: Torrent, data: [u8]) -> (u64, u64, u64) {
     let idx: u64 = 0u64
     while idx < expected_pieces {
         let start: u64 = idx * t.piece_length
+        if start > data.len() {
+            failed += expected_pieces - idx
+            break
+        }
         let end: u64 = if start + t.piece_length > data.len() { data.len() } else { start + t.piece_length }
         let digest: [u8; 20] = std.crypto.sha1(data[start..end])
         let off: u64 = idx * 20u64

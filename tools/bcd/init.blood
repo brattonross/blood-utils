@@ -39,8 +39,11 @@ end
         return $retval
     end
     if test -z "$fish_private_mode"
-        command bcd add -- $PWD &
-        disown $last_pid 2>/dev/null
+        if not set -q __bcd_last_pwd; or test "$PWD" != "$__bcd_last_pwd"
+            set -g __bcd_last_pwd $PWD
+            command bcd add -- $PWD &
+            disown $last_pid 2>/dev/null
+        end
     end
     return $retval
 end
@@ -62,6 +65,9 @@ end
         and set -g __bcd_skip_hook 1
         and __bcd_cd $result
         set -l code $status
+        if test $code -eq 0
+            set -g __bcd_last_pwd $PWD
+        end
         set -e __bcd_skip_hook
         return $code
     end
@@ -134,7 +140,15 @@ function bcd
     end
     __bcd_z $argv
 end
+function tf
+    bcd $argv
+end
+function z
+    bcd $argv
+end
 complete --command bcd --no-files --arguments '(__bcd_z_complete)'
+complete --command tf --no-files --arguments '(__bcd_z_complete)'
+complete --command z --no-files --arguments '(__bcd_z_complete)'
 
 "#)
     script
@@ -193,6 +207,14 @@ bcd() {
     esac
 }
 
+tf() {
+    bcd "$@"
+}
+
+z() {
+    bcd "$@"
+}
+
 __bcd_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     if [[ "$COMP_CWORD" -eq 1 && "$cur" == -* ]]; then
@@ -238,7 +260,7 @@ __bcd_complete() {
     COMPREPLY=( $(compgen -d -- "$cur") )
 }
 
-complete -F __bcd_complete bcd
+complete -F __bcd_complete bcd tf z
 
 "#)
     script
@@ -298,6 +320,14 @@ bcd() {
     esac
 }
 
+tf() {
+    bcd "$@"
+}
+
+z() {
+    bcd "$@"
+}
+
 __bcd_complete() {
     local cur="${words[CURRENT]}"
     if [[ "$CURRENT" -eq 2 && "$cur" == -* ]]; then
@@ -341,7 +371,7 @@ __bcd_complete() {
 }
 
 if (( $+functions[compdef] )); then
-    compdef __bcd_complete bcd
+    compdef __bcd_complete bcd tf z
 fi
 
 "#)

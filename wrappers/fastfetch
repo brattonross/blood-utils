@@ -1,5 +1,49 @@
 #!/bin/sh
+self=$0
+case $self in
+    */*) here=${self%/*} ;;
+    *)
+        self=$(command -v "$self" 2>/dev/null) || self=$0
+        case $self in
+            */*) here=${self%/*} ;;
+            *) here= ;;
+        esac
+        ;;
+esac
+find_bin() {
+    _name=$1
+    if [ -n "$here" ] && [ -x "$here/$_name" ]; then
+        printf '%s\n' "$here/$_name"
+        return 0
+    fi
+    command -v "$_name" 2>/dev/null
+}
+run_system() {
+    _tool=$1
+    shift
+    _old_ifs=$IFS
+    IFS=:
+    for _dir in ${PATH:-/usr/bin:/bin}; do
+        [ -n "$_dir" ] || _dir=.
+        _candidate=$_dir/$_tool
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            IFS=$_old_ifs
+            exec "$_candidate" "$@"
+        fi
+    done
+    IFS=$_old_ifs
+    for _candidate in "/usr/bin/$_tool" "/usr/local/bin/$_tool" "/bin/$_tool"; do
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            exec "$_candidate" "$@"
+        fi
+    done
+    printf '%s: %s: command not found\n' "$0" "$_tool" >&2
+    exit 127
+}
 if [ "$#" -eq 0 ]; then
-    exec "$HOME/.local/bin/bfetch"
+    bfetch=$(find_bin bfetch) || bfetch=
+    if [ -n "$bfetch" ]; then
+        exec "$bfetch"
+    fi
 fi
-exec /usr/bin/fastfetch "$@"
+run_system fastfetch "$@"

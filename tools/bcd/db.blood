@@ -173,15 +173,17 @@ priv fn save_db(path: str, entries: Vec<Entry>) needs { std.sys.Fs } fails { Fau
 }
 
 priv fn remove_entry(mut entries: Vec<Entry>, path: str) -> bool {
+    let removed: bool = false
     let i: u64 = 0u64
     while i < entries.len() {
         if entries[i].path == path {
             let _ = entries.try_remove(i)
-            return true
+            removed = true
+        } else {
+            i = i + 1u64
         }
-        i = i + 1u64
     }
-    false
+    removed
 }
 
 priv fn find_entry(entries: [Entry], path: str) -> Option<u64> {
@@ -206,15 +208,14 @@ priv fn ensure_data_dir(dir: str) needs { std.sys.Fs } fails { Fault } {
     }
 }
 
-priv fn read_db_raw(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+priv fn read_db_raw(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
     try {
-        std.sys.Fs.read_text(path)?
+        std.sys.Fs.read(path)?
     } catch {
         std.sys.IoError { kind, path: p } => {
-            if kind is std.sys.IoKind.NotFound { return "" }
+            if kind is std.sys.IoKind.NotFound { return Vec.new() }
             fail Fault.Io { kind, path: p.clone() }
         },
-        std.Malformed { .. } => fail Fault.Malformed { msg: "invalid UTF-8 in database" },
     }
 }
 
@@ -226,10 +227,9 @@ priv fn strip_bom(raw: str) -> str {
     raw.clone()
 }
 
-priv fn write_db_backup(path: str, raw: str) needs { std.sys.Fs } fails { Fault } {
-    let bytes: Vec<u8> = std.bytes.of_str(raw)
+priv fn write_db_backup(path: str, raw: [u8]) needs { std.sys.Fs } fails { Fault } {
     try {
-        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        std.sys.Fs.write_atomic(path, raw)?
     } catch {
         std.sys.IoError { kind, path: p } => fail Fault.Io { kind, path: p.clone() },
     }
@@ -253,6 +253,44 @@ priv fn salvage_db(text: str) -> SalvageDb {
             Result.Ok { value: Option.Some { value: entry } } => entries.push(entry),
             Result.Ok { value: Option.None } => (),
             Result.Err { .. } => dropped = dropped + 1u64,
+        }
+        if line_end == n { break }
+        pos = line_end + 1u64
+    }
+    SalvageDb { entries, dropped }
+}
+
+priv fn salvage_db_bytes(raw: [u8]) -> SalvageDb {
+    let entries: Vec<Entry> = Vec.new()
+    let dropped: u64 = 0u64
+    let n: u64 = raw.len()
+    let pos: u64 = 0u64
+    if n >= 3u64 && raw[0u64] == 0xefu8 && raw[1u64] == 0xbbu8 && raw[2u64] == 0xbfu8 {
+        pos = 3u64
+    }
+    while pos <= n {
+        let line_end: u64 = pos
+        while line_end < n && raw[line_end] != 10u8 { line_end = line_end + 1u64 }
+        let valid: bool = try {
+            std.bytes.validate_utf8(raw[pos..line_end])?
+            true
+        } catch {
+            std.Malformed { .. } => false,
+        }
+        if valid {
+            let line: str = std.text.from_utf8_lossy(raw[pos..line_end])
+            let parsed: Result<Option<Entry>, Fault> = try {
+                Result.Ok { value: parse_db_line(line)? }
+            } catch {
+                f => Result.Err { error: f }
+            }
+            match parsed {
+                Result.Ok { value: Option.Some { value: entry } } => entries.push(entry),
+                Result.Ok { value: Option.None } => (),
+                Result.Err { .. } => dropped = dropped + 1u64,
+            }
+        } else {
+            dropped = dropped + 1u64
         }
         if line_end == n { break }
         pos = line_end + 1u64

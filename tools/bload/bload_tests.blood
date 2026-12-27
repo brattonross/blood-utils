@@ -57,6 +57,57 @@ test "config loading computes default size and respects limits" {
     }
 }
 
+test "device names and CLI action validation reject unsafe or conflicting arguments" {
+    assert valid_device_name("zram0")
+    assert valid_device_name("zram12")
+    assert !valid_device_name("")
+    assert !valid_device_name("zram")
+    assert !valid_device_name("zramx")
+    assert !valid_device_name("/tmp/pwn")
+    assert !valid_device_name("../../../pwn")
+    assert !valid_device_name("zram0/../x")
+    assert validate_cli("zram0", "zram0", 0u64) is .Some(_)
+    assert validate_cli("zram0", "", 1u64) is .Some(_)
+    assert validate_cli("", "", 0u64) is .Some(_)
+    assert validate_cli("", "", 4u64) is .Some(_)
+    assert validate_cli("zram0", "", 0u64) is .None
+    assert validate_cli("", "zram0", 0u64) is .None
+    assert validate_cli("", "", 1u64) is .None
+}
+
+test "symlinked drop-ins apply and /dev/null masks earlier configurations" {
+    provide { std.sys.MemFs } {
+        put("/r/proc/meminfo", "MemTotal: 8388608 kB\n")?
+        put("/r/proc/cmdline", "")?
+        put("/r/usr/lib/systemd/zram-generator.conf.d/10-vendor.conf", "[zram0]\nzram-size = 111\n")?
+        std.sys.Fs.make_dir_all("/r/etc/systemd/zram-generator.conf.d")?
+        std.sys.Fs.symlink("/dev/null", "/r/etc/systemd/zram-generator.conf.d/10-vendor.conf")?
+        let masked: Vec<Device> = load_all("/r", false)?
+        assert masked.len() == 0u64
+        put("/r/vendor-extra.conf", "[zram1]\nzram-size = 222\n")?
+        std.sys.Fs.symlink("/r/vendor-extra.conf", "/r/etc/systemd/zram-generator.conf.d/20-link.conf")?
+        let linked: Vec<Device> = load_all("/r", false)?
+        assert linked.len() == 1u64 && linked[0].name == "zram1"
+        assert linked[0].disksize == 222u64 * 1024u64 * 1024u64
+    }
+}
+
+test "non-finite and overflowing zram fractions fail cleanly" {
+    provide { std.sys.MemFs } {
+        put("/r/proc/meminfo", "MemTotal: 33554432 kB\n")?
+        put("/r/proc/cmdline", "")?
+        put("/r/etc/systemd/zram-generator.conf", "[zram0]\nzram-fraction = inf\n")?
+        let r1: Result<Vec<Device>, Error> = try { .Ok(load_all("/r", false)?) } catch { e => .Err(e) }
+        assert r1 is .Err(_)
+        put("/r/etc/systemd/zram-generator.conf", "[zram0]\nzram-fraction = nan\n")?
+        let r2: Result<Vec<Device>, Error> = try { .Ok(load_all("/r", false)?) } catch { e => .Err(e) }
+        assert r2 is .Err(_)
+        put("/r/etc/systemd/zram-generator.conf", "[zram0]\nzram-fraction = 1e20\n")?
+        let r3: Result<Vec<Device>, Error> = try { .Ok(load_all("/r", false)?) } catch { e => .Err(e) }
+        assert r3 is .Err(_)
+    }
+}
+
 test "kernel cmdline option last value wins" {
     provide { std.sys.MemFs } {
         put("/r/proc/meminfo", "MemTotal: 2048000 kB\n")?

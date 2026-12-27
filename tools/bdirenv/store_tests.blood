@@ -138,3 +138,40 @@ test "find_envrc walks upward to the nearest .envrc" {
         }
     }
 }
+
+priv fn test_force_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    let err: Option<std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, mode)?
+        Option.None
+    } catch {
+        e => Option.Some(e),
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if err is .Some(e) { fail e }
+}
+
+test "allow and state files are forced back to 0600 on rewrite" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdirenv_mode")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let store: AllowStore = AllowStore { dir: std.path.join(root, "data") }
+        let envrc: str = std.path.join(root, ".envrc")
+        allow_file(store, envrc, "export A=1\n")?
+        let allow_path: str = allow_file_path(store, envrc)
+        test_force_mode(allow_path, 420u32)?
+        allow_file(store, envrc, "export A=2\n")?
+        let ast: std.sys.Stat = std.sys.Fs.lstat(allow_path)?
+        assert (ast.mode & 4095u16) == 384u16
+
+        let state_path: str = std.path.join(root, "state/test.state")
+        let entries: Vec<TrackedVar> = Vec.new()
+        let st: SessionState = SessionState { file: "/x/.envrc", hash: "h", entries, warned: false, failed: false }
+        save_state(state_path, st)?
+        test_force_mode(state_path, 420u32)?
+        save_state(state_path, st)?
+        let sst: std.sys.Stat = std.sys.Fs.lstat(state_path)?
+        assert (sst.mode & 4095u16) == 384u16
+    }
+}

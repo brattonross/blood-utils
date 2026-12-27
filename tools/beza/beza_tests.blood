@@ -355,3 +355,109 @@ test "fuzz: tape-driven modes and sizes keep formatting invariants" (seed: u64, 
         assert human.len() > 0u64
     }
 }
+
+test "non-ASCII unknown short option reports usage error instead of trapping" {
+    let bad: Option<Options> = try {
+        Option.Some(parse_args(words(["-é"]))?)
+    } catch {
+        Fault.Help => Option.None,
+        Fault.Version => Option.None,
+        Fault.Usage { .. } => Option.None,
+    }
+    assert bad is Option.None
+    let msg: str = try {
+        let _ = parse_args(words(["-aé"]))?;
+        ""
+    } catch {
+        Fault.Usage { msg } => msg,
+        Fault.Help => "help",
+        Fault.Version => "version",
+    }
+    assert msg.contains("unknown option")
+}
+
+test "dereference loads target metadata for symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("beza-deref")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let target: str = "$root/target.txt"
+        let link: str = "$root/link.txt"
+        std.sys.write_text(target, "1234567890")?
+        std.sys.Fs.symlink("target.txt", link)?
+        let raw: Entry = load_entry("link.txt", link, true, false)?
+        assert raw.kind is .Symlink
+        assert raw.link_target is .Some("target.txt")
+        let followed: Entry = load_entry("link.txt", link, true, true)?
+        assert followed.kind is .File
+        assert followed.size == 10u64
+        assert followed.link_target.is_none()
+    }
+}
+
+test "double -a includes dot and dotdot entries without recursing into them" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Live, std.os.Libc } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("beza-dots")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/sub")?
+        std.sys.write_text("$root/y", "x")?
+        std.sys.write_text("$root/sub/z", "x")?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_args(words(["-1aa", root.clone()])) == 0u8
+        let out: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let lines: Vec<str> = out.lines()
+        assert lines.contains(".")
+        assert lines.contains("..")
+        assert lines.contains("y")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_args(words(["-R", "-aa", root.clone()])) == 0u8
+        let rout: str = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert rout.lines().len() < 20u64
+    }
+}
+
+test "sort accessed, changed and created use their own timestamps" {
+    let a: Entry = make_entry("a", 0o100644u16, 1u64)
+    let b: Entry = make_entry("b", 0o100644u16, 1u64)
+    a.mtime_ns = 10i64
+    b.mtime_ns = 20i64
+    a.atime_ns = 30i64
+    b.atime_ns = 5i64
+    a.ctime_ns = 40i64
+    b.ctime_ns = 1i64
+    a.birth_ns = .Some(50i64)
+    b.birth_ns = .Some(2i64)
+    let entries: Vec<Entry> = []
+    entries.push(a)
+    entries.push(b)
+    let oa: Options = Options {}
+    oa.sort = .Accessed
+    entries.sort_by(|x: Entry, y: Entry| -> std.Ordering { compare_entries(x, y, oa) })
+    assert entries[0u64].name == "b"
+    let om: Options = Options {}
+    om.sort = .Modified
+    entries.sort_by(|x: Entry, y: Entry| -> std.Ordering { compare_entries(x, y, om) })
+    assert entries[0u64].name == "a"
+    let oc: Options = Options {}
+    oc.sort = .Created
+    entries.sort_by(|x: Entry, y: Entry| -> std.Ordering { compare_entries(x, y, oc) })
+    assert entries[0u64].name == "b"
+}
+
+test "invalid optional color argument is rejected" {
+    let bad: Option<Options> = try {
+        Option.Some(parse_args(words(["--color", "purple", "x"]))?)
+    } catch {
+        Fault.Usage { msg } => {
+            assert msg.contains("invalid --color value 'purple'")
+            Option.None
+        },
+        Fault.Help => Option.None,
+        Fault.Version => Option.None,
+    }
+    assert bad is Option.None
+    let ok: Options = parse_args(words(["--color", "always", "x"]))?
+    assert ok.color is std.sys.ColorMode.Always
+    assert ok.paths.len() == 1u64 && ok.paths[0] == "x"
+}

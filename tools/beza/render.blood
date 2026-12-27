@@ -400,7 +400,7 @@ pub fn append_dir_block(
     append_bytes(mut out, rendered)
     if opts.recurse && !(opts.list_dirs) {
         for e in entries {
-            if e.kind is .Dir {
+            if e.kind is .Dir && e.name != "." && e.name != ".." {
                 let can_go: bool = match opts.level {
                     .Some(limit) => depth < limit,
                     .None => true,
@@ -435,7 +435,7 @@ fn append_tree_children(
         if last { out.push_str("└── ") } else { out.push_str("├── ") }
         push_entry_name(mut out, e, ctx, opts, true)
         out.push_byte('\n')
-        if e.kind is .Dir {
+        if e.kind is .Dir && e.name != "." && e.name != ".." {
             let can_go: bool = match opts.level {
                 .Some(limit) => depth < limit,
                 .None => true,

@@ -77,6 +77,11 @@ struct DirTime {
     mode: u32,
 }
 
+struct ZipDir {
+    path: str,
+    mode: u32,
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, XzSys } {
         std.sys.Process.ignore_sigpipe()
@@ -413,7 +418,7 @@ priv fn write_file(path: str, bytes: [u8], mode: u32, overwrite: bool, verbose: 
         fail Fault.Fail { msg: "$p: $kind" }
     } }
     std.sys.Fs.close_quiet(move fd)
-    if verbose { std.sys.Stdio.eprintln(path) }
+    if verbose { write_text("$path\n")? }
 }
 
 priv fn make_dir(path: str) needs { std.sys.Fs } fails { Fault } {
@@ -426,7 +431,7 @@ priv fn make_symlink(path: str, target: str, overwrite: bool, verbose: bool) nee
     remove_existing(path, overwrite, verbose)?
     ensure_parent(path)?
     std.sys.Fs.symlink(target, path) catch { std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" } }
-    if verbose { std.sys.Stdio.eprintln(path) }
+    if verbose { write_text("$path\n")? }
 }
 
 priv fn member_selected(rel: str, members: [str]) -> bool {
@@ -436,6 +441,48 @@ priv fn member_selected(rel: str, members: [str]) -> bool {
         if rel == mm || rel.starts_with("$mm/") { return true }
     }
     false
+}
+
+priv fn member_matches(rel: str, m: str) -> bool {
+    let mm: str = if m.ends_with("/") { m[0..m.len - 1u64].clone() } else { m.clone() }
+    rel == mm || rel.starts_with("$mm/")
+}
+
+priv fn mark_matched(mut matched: Vec<str>, rel: str, members: [str]) {
+    for m in members {
+        if member_matches(rel, m) { matched.push(m.clone()) }
+    }
+}
+
+priv fn require_matched(archive_name: str, members: [str], matched: [str]) fails { Fault } {
+    for m in members {
+        let mm: str = if m.ends_with("/") { m[0..m.len - 1u64].clone() } else { m.clone() }
+        let seen: bool = false
+        for x in matched { if x == mm { seen = true } }
+        if !seen {
+            fail Fault.Usage { msg: "barchive: $archive_name: member not found: $m" }
+        }
+    }
+}
+
+priv fn sanitize_arc(raw: str) -> str fails { Fault } {
+    let start: u64 = 0u64
+    while start < raw.len && raw.byte(start) == '/' { start += 1u64 }
+    let rest: str = raw[start..raw.len].clone()
+    if rest.len == 0u64 { return "" }
+    path_ok_and_strip(rest, 0u64)?
+}
+
+priv fn lexical_abs(cwd: str, path: str) -> str {
+    if path.len > 0u64 && path.byte(0u64) == '/' {
+        std.path.normalize(path)
+    } else {
+        std.path.normalize(std.path.join(cwd, path))
+    }
+}
+
+priv fn cwd_or_empty() -> str needs { std.sys.Fs } fails { Fault } {
+    try { std.path.resolve(".")? } catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
 }
 
 priv fn lstat_symlink(path: str) -> bool needs { std.os.Libc } {
@@ -481,6 +528,7 @@ priv fn apply_mtime(path: str, sec: i64, nsec: u32, nofollow: bool) needs { std.
 
 fn tar_opts() -> tar.Options {
     let o: tar.Options = tar.Options.extract()
+    o.members = tar.Members.Stream
     o.max_entry_bytes = 2_147_483_648u64
     o.max_pax_bytes = 1_048_576u64
     o.max_global_bytes = 1_048_576u64
@@ -497,6 +545,7 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
     let content: std.bytes.Bytes = std.bytes.Bytes.new()
     let dir_times: Vec<DirTime> = Vec.new()
     let regulars: Vec<str> = Vec.new()
+    let matched: Vec<str> = Vec.new()
     loop {
         let step: tar.Step = try { r.next()? } catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
         match step {
@@ -510,10 +559,14 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
                 let h: tar.Header = match taken { .Some(v) => v, .None => continue }
                 let rel: str = path_ok_and_strip(h.path, o.strip)?
                 if rel.len == 0u64 || !member_selected(rel, o.members.view_of()) { continue }
+                mark_matched(mut matched, rel, o.members.view_of())
                 check_safe_parents(o.directory, rel)?
                 let dst: str = dest_path(o.directory, rel)
                 match h.kind {
                     .Directory => {
+                        if lstat_symlink(dst) {
+                            fail Fault.Fail { msg: "refusing to extract through symlink: $dst" }
+                        }
                         make_dir(dst)?
                         dir_times.push(DirTime { path: dst.clone(), sec: h.mtime, nsec: h.mtime_nsec, mode: if h.mode == 0u32 { 493u32 } else { h.mode & 4095u32 } })
                     },
@@ -537,7 +590,7 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
                         ensure_parent(dst)?
                         std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str(dst)) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
                         apply_mtime(dst, h.mtime, h.mtime_nsec, false)?
-                        if o.verbose { std.sys.Stdio.eprintln(dst) }
+                        if o.verbose { write_text("$dst\n")? }
                     },
                 }
             },
@@ -547,49 +600,121 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
     }
     for i in 0..dir_times.len() {
         let dt: DirTime = dir_times[dir_times.len() - 1u64 - i]
+        if lstat_symlink(dt.path) {
+            fail Fault.Fail { msg: "refusing to restore directory metadata through symlink: ${dt.path}" }
+        }
         apply_mtime(dt.path, dt.sec, dt.nsec, false)?
         apply_dir_mode(dt.path, dt.mode)?
     }
+    require_matched(archive_name, o.members.view_of(), matched.view_of())?
 }
 
-pub fn list_tar(data: Vec<u8>, archive_name: str, strip: u64, members: [str]) needs { std.sys.Stdio, XzSys } fails { Fault } {
+priv fn tar_verbose_line(h: tar.Header, rel: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(rel.len() + h.link.len() + 80u64)
+    let kind: u8 = match h.kind {
+        .Directory => 'd',
+        .Symlink => 'l',
+        .Hardlink => 'h',
+        .Regular => '-',
+    }
+    out.push_byte(kind)
+    let mode: u32 = h.mode & 4095u32
+    let r0: bool = (mode & 256u32) != 0u32
+    let w0: bool = (mode & 128u32) != 0u32
+    let x0: bool = (mode & 64u32) != 0u32
+    let r1: bool = (mode & 32u32) != 0u32
+    let w1: bool = (mode & 16u32) != 0u32
+    let x1: bool = (mode & 8u32) != 0u32
+    let r2: bool = (mode & 4u32) != 0u32
+    let w2: bool = (mode & 2u32) != 0u32
+    let x2: bool = (mode & 1u32) != 0u32
+    let setuid: bool = (mode & 2048u32) != 0u32
+    let setgid: bool = (mode & 1024u32) != 0u32
+    let sticky: bool = (mode & 512u32) != 0u32
+    out.push_byte(if r0 { 'r' } else { '-' })
+    out.push_byte(if w0 { 'w' } else { '-' })
+    if setuid {
+        out.push_byte(if x0 { 's' } else { 'S' })
+    } else {
+        out.push_byte(if x0 { 'x' } else { '-' })
+    }
+    out.push_byte(if r1 { 'r' } else { '-' })
+    out.push_byte(if w1 { 'w' } else { '-' })
+    if setgid {
+        out.push_byte(if x1 { 's' } else { 'S' })
+    } else {
+        out.push_byte(if x1 { 'x' } else { '-' })
+    }
+    out.push_byte(if r2 { 'r' } else { '-' })
+    out.push_byte(if w2 { 'w' } else { '-' })
+    if sticky {
+        out.push_byte(if x2 { 't' } else { 'T' })
+    } else {
+        out.push_byte(if x2 { 'x' } else { '-' })
+    }
+    out.push_str(" ${h.uid}/${h.gid} ${h.size} ${h.mtime} ${rel}")
+    if h.kind is .Symlink {
+        out.push_str(" -> ${h.link}")
+    } else if h.kind is .Hardlink {
+        out.push_str(" link to ${h.link}")
+    }
+    out.push_byte('\n')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn list_tar(data: Vec<u8>, archive_name: str, strip: u64, members: [str], verbose: bool) needs { std.sys.Stdio, XzSys } fails { Fault } {
     let raw: Vec<u8> = decompress_tar(data, archive_name)?
     let r: tar.Reader = tar.Reader.with_options(tar_opts())
     r.push(raw.view_of())
     r.finish()
+    let matched: Vec<str> = Vec.new()
     loop {
         let step: tar.Step = try { r.next()? } catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
         match step {
             .Entry { header: h } => {
                 let rel: str = path_ok_and_strip(h.path, strip)?
-                if rel.len > 0u64 && member_selected(rel, members) { write_text("$rel\n")? }
+                if rel.len > 0u64 && member_selected(rel, members) {
+                    mark_matched(mut matched, rel, members)
+                    if verbose {
+                        write_text(tar_verbose_line(h, rel))?
+                    } else {
+                        write_text("$rel\n")?
+                    }
+                }
             },
             .End => break,
             .NeedMore => fail Fault.Fail { msg: "tar: truncated archive" },
             _ => (),
         }
     }
+    require_matched(archive_name, members, matched.view_of())?
 }
 
 pub fn list_zip(data: Vec<u8>, strip: u64, members: [str]) needs { std.sys.Stdio } fails { Fault } {
     let ar: zip.Archive = zip.Archive.from_bytes_with(data.view_of(), zip_options()) catch { e => fail Fault.Fail { msg: "zip: ${show_zip_err(e)}" } }
+    let matched: Vec<str> = Vec.new()
     for e in ar.entries() {
         let rel: str = path_ok_and_strip(e.path, strip)?
         if rel.len > 0u64 && member_selected(rel, members) {
+            mark_matched(mut matched, rel, members)
             write_text("$rel\n")?
         }
     }
+    require_matched("zip archive", members, matched.view_of())?
 }
 
 pub fn test_zip(data: Vec<u8>, strip: u64, members: [str]) needs { std.sys.Stdio } fails { Fault } {
     let ar: zip.Archive = zip.Archive.from_bytes_with(data.view_of(), zip_options()) catch { e => fail Fault.Fail { msg: "zip: ${show_zip_err(e)}" } }
     let opts: zip.Options = zip_options()
+    let matched: Vec<str> = Vec.new()
     for e in ar.entries() {
         let rel: str = path_ok_and_strip(e.path, strip)?
         if rel.len == 0u64 || !member_selected(rel, members) { continue }
+        mark_matched(mut matched, rel, members)
         if e.path.ends_with("/") || is_zip_dir(e.external_attrs) { continue }
         let _ = ar.bytes(e.path, opts) catch { err => fail Fault.Fail { msg: "zip: ${e.path}: ${show_zip_err(err)}" } }
     }
+    require_matched("zip archive", members, matched.view_of())?
     write_text("ok\n")?
 }
 
@@ -604,14 +729,24 @@ fn is_zip_symlink(attrs: u32) -> bool {
 pub fn extract_zip(data: Vec<u8>, o: ZipOpts) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Fault } {
     let ar: zip.Archive = zip.Archive.from_bytes_with(data.view_of(), zip_options()) catch { e => fail Fault.Fail { msg: "zip: ${show_zip_err(e)}" } }
     let opts: zip.Options = zip_options()
+    let matched: Vec<str> = Vec.new()
+    let dirs: Vec<ZipDir> = Vec.new()
     for e in ar.entries() {
         let rel: str = path_ok_and_strip(e.path, o.strip)?
         if rel.len == 0u64 || !member_selected(rel, o.members.view_of()) { continue }
+        mark_matched(mut matched, rel, o.members.view_of())
         if o.action is .Extract { check_safe_parents(o.directory, rel)? }
         let dst: str = dest_path(o.directory, rel)
         let is_dir: bool = e.path.ends_with("/") || is_zip_dir(e.external_attrs)
         if is_dir {
+            if o.action is .Extract && lstat_symlink(dst) {
+                fail Fault.Fail { msg: "refusing to extract through symlink: $dst" }
+            }
             make_dir(dst)?
+            let dir_mode: u32 = (e.external_attrs >> 16u32) & 4095u32
+            if o.action is .Extract && dir_mode != 0u32 {
+                dirs.push(ZipDir { path: dst.clone(), mode: dir_mode })
+            }
             continue
         }
         let bytes: Vec<u8> = ar.bytes(e.path, opts) catch { err => fail Fault.Fail { msg: "zip: ${e.path}: ${show_zip_err(err)}" } }
@@ -632,6 +767,16 @@ pub fn extract_zip(data: Vec<u8>, o: ZipOpts) needs { std.sys.Fs, std.sys.Stdio,
             write_file(dst, bytes.view_of(), mode, o.overwrite, o.verbose)?
         }
     }
+    if o.action is .Extract {
+        dirs.sort_by(|a: ZipDir, b: ZipDir| -> std.Ordering { b.path.len().cmp(a.path.len()) })
+        for d in dirs {
+            if lstat_symlink(d.path) {
+                fail Fault.Fail { msg: "refusing to restore directory metadata through symlink: ${d.path}" }
+            }
+            apply_dir_mode(d.path, d.mode)?
+        }
+    }
+    require_matched("zip archive", o.members.view_of(), matched.view_of())?
 }
 
 
@@ -660,7 +805,8 @@ priv fn arc_join(prefix: str, name: str) -> str {
     std.path.join(prefix, name)
 }
 
-fn add_tar_path(mut w: tar.Writer, mut out: Vec<u8>, mut links: Vec<HardlinkEntry>, fs_path: str, arc_path: str, verbose: bool) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
+fn add_tar_path(mut w: tar.Writer, mut out: Vec<u8>, mut links: Vec<HardlinkEntry>, fs_path: str, raw_arc: str, verbose: bool, cwd: str, archive_abs: str) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
+    let arc_path: str = if raw_arc.len == 0u64 { "" } else { sanitize_arc(raw_arc)? }
     let st: std.sys.CStat = std.os.lstat(fs_path) catch { std.os.Errno { code } => fail Fault.Fail { msg: "$fs_path: ${(std.os.Errno { code }).message()}" } }
     let mode: u16 = std.sys.stat_mode(st)
     let kind: u16 = mode & 61440u16
@@ -675,18 +821,20 @@ fn add_tar_path(mut w: tar.Writer, mut out: Vec<u8>, mut links: Vec<HardlinkEntr
         if arc_path.len > 0u64 && arc_path != "." {
             let h: tar.Header = tar.Header { path: arc_path.clone(), kind: .Directory, mode: if m == 0u32 { 493u32 } else { m }, uid: uid, gid: gid, mtime: mtime, mtime_nsec: mtime_nsec }
             w.write_entry(h, b"", mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
-            if verbose { std.sys.Stdio.eprintln(arc_path) }
+            if verbose { write_text("$arc_path\n")? }
         }
         let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
         for de in entries {
             let name: str = de.name.clone()
-            add_tar_path(mut w, mut out, mut links, std.path.join(fs_path, name), arc_join(arc_path, name), verbose)?
+            let child: str = std.path.join(fs_path, name)
+            if lexical_abs(cwd, child) == archive_abs { continue }
+            add_tar_path(mut w, mut out, mut links, child, arc_join(arc_path, name), verbose, cwd, archive_abs)?
         }
     } else if kind == 40960u16 {
         let target: str = std.sys.Fs.read_link(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
         let h: tar.Header = tar.Header { path: arc_path.clone(), link: target, kind: .Symlink, mode: if m == 0u32 { 511u32 } else { m }, uid: uid, gid: gid, mtime: mtime, mtime_nsec: mtime_nsec }
         w.write_entry(h, b"", mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
-        if verbose { std.sys.Stdio.eprintln(arc_path) }
+        if verbose { write_text("$arc_path\n")? }
     } else if kind == 32768u16 {
         let dev: u64 = std.sys.stat_dev(st)
         let ino: u64 = std.sys.stat_ino(st)
@@ -703,7 +851,7 @@ fn add_tar_path(mut w: tar.Writer, mut out: Vec<u8>, mut links: Vec<HardlinkEntr
         if linked is .Some(target) {
             let h: tar.Header = tar.Header { path: arc_path.clone(), link: target, kind: .Hardlink, mode: if m == 0u32 { 420u32 } else { m }, uid: uid, gid: gid, mtime: mtime, mtime_nsec: mtime_nsec }
             w.write_entry(h, b"", mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
-            if verbose { std.sys.Stdio.eprintln(arc_path) }
+            if verbose { write_text("$arc_path\n")? }
         } else {
             if nlink > 1u64 {
                 links.push(HardlinkEntry { dev: dev, ino: ino, path: arc_path.clone() })
@@ -711,7 +859,7 @@ fn add_tar_path(mut w: tar.Writer, mut out: Vec<u8>, mut links: Vec<HardlinkEntr
             let data: Vec<u8> = std.sys.Fs.read(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
             let h: tar.Header = tar.Header { path: arc_path.clone(), size: if size > 0i64 { size.to_u64() } else { data.len() }, mode: if m == 0u32 { 420u32 } else { m }, uid: uid, gid: gid, mtime: mtime, mtime_nsec: mtime_nsec }
             w.write_entry(h, data.view_of(), mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
-            if verbose { std.sys.Stdio.eprintln(arc_path) }
+            if verbose { write_text("$arc_path\n")? }
         }
     } else {
         fail Fault.Fail { msg: "unsupported file type for tar: $fs_path" }
@@ -723,10 +871,13 @@ pub fn create_tar(o: TarOpts) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } f
     let out: Vec<u8> = []
     let links: Vec<HardlinkEntry> = Vec.new()
     let w: tar.Writer = tar.Writer.new()
+    let cwd: str = cwd_or_empty()?
+    let archive_abs: str = lexical_abs(cwd, o.archive)
     for m in o.members {
         let fs_path: str = if o.directory == "." { m.clone() } else { std.path.join(o.directory, m) }
-        let arc: str = if m == "." { "" } else if m.starts_with("./") { m[2u64..m.len()].clone() } else { m.clone() }
-        add_tar_path(mut w, mut out, mut links, fs_path, arc, o.verbose)?
+        if lexical_abs(cwd, fs_path) == archive_abs { continue }
+        let arc: str = if m == "." { "" } else { sanitize_arc(m)? }
+        add_tar_path(mut w, mut out, mut links, fs_path, arc, o.verbose, cwd, archive_abs)?
     }
     w.finish(mut out) catch { e => fail Fault.Fail { msg: "tar: ${show_tar_err(e)}" } }
     let packed: Vec<u8> = compress_tar(out, o.archive, o.format)?
@@ -743,7 +894,7 @@ pub fn run_tar(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio, std.os.L
         },
         .Some(.List) => {
             let data: Vec<u8> = std.sys.Fs.read(o.archive) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
-            list_tar(data, o.archive, o.strip, o.members.view_of())?
+            list_tar(data, o.archive, o.strip, o.members.view_of(), o.verbose)?
         },
         .None => fail Fault.Usage { msg: "barchive: tar requires -x, -t or -c" },
     }
@@ -833,35 +984,36 @@ priv fn add_zip_entry(mut ar: zip.Archive, path: str, data: [u8], method: zip.Me
     ar.put_entry(move e) catch { err => fail Fault.Fail { msg: "zip: ${show_zip_err(err)}" } }
 }
 
-priv fn add_zip_path(mut ar: zip.Archive, fs_path: str, arc_path: str, recursive: bool, verbose: bool, archive_path: str) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
+priv fn add_zip_path(mut ar: zip.Archive, fs_path: str, raw_arc: str, recursive: bool, verbose: bool, archive_abs: str, cwd: str) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
+    let arc_path: str = if raw_arc.len == 0u64 { "" } else { sanitize_arc(raw_arc)? }
     let st: std.sys.CStat = std.os.lstat(fs_path) catch { std.os.Errno { code } => fail Fault.Fail { msg: "$fs_path: ${(std.os.Errno { code }).message()}" } }
     let mode: u16 = std.sys.stat_mode(st)
     let kind: u16 = mode & 61440u16
     let m: u32 = (mode & 4095u16).to_u32()
     if kind == 16384u16 {
-        if arc_path.len() > 0u64 && arc_path != "." {
+        if arc_path.len > 0u64 && arc_path != "." {
             let dir_path: str = "$arc_path/"
             add_zip_entry(mut ar, dir_path, b"", zip.Method.Stored, 16384u16, if m == 0u32 { 493u32 } else { m })?
-            if verbose { std.sys.Stdio.eprintln(dir_path) }
+            if verbose { write_text("$dir_path\n")? }
         }
         if recursive {
             let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
             for de in entries {
                 let name: str = de.name.clone()
                 let child: str = std.path.join(fs_path, name)
-                if child == archive_path { continue }
-                add_zip_path(mut ar, child, arc_join(arc_path, name), recursive, verbose, archive_path)?
+                if lexical_abs(cwd, child) == archive_abs { continue }
+                add_zip_path(mut ar, child, arc_join(arc_path, name), recursive, verbose, archive_abs, cwd)?
             }
         }
     } else if kind == 40960u16 {
         let target: str = std.sys.Fs.read_link(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
         let data: Vec<u8> = std.bytes.of_str(target)
         add_zip_entry(mut ar, arc_path, data.view_of(), zip.Method.Stored, 40960u16, if m == 0u32 { 511u32 } else { m })?
-        if verbose { std.sys.Stdio.eprintln(arc_path) }
+        if verbose { write_text("$arc_path\n")? }
     } else if kind == 32768u16 {
         let data: Vec<u8> = std.sys.Fs.read(fs_path) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
         add_zip_entry(mut ar, arc_path, data.view_of(), zip.Method.Deflated, 32768u16, if m == 0u32 { 420u32 } else { m })?
-        if verbose { std.sys.Stdio.eprintln(arc_path) }
+        if verbose { write_text("$arc_path\n")? }
     } else {
         fail Fault.Fail { msg: "unsupported file type for zip: $fs_path" }
     }
@@ -869,10 +1021,13 @@ priv fn add_zip_path(mut ar: zip.Archive, fs_path: str, arc_path: str, recursive
 
 pub fn create_zip(o: ZipCreateOpts) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } fails { Fault } {
     let ar: zip.Archive = zip.Archive.new()
+    let cwd: str = cwd_or_empty()?
+    let archive_abs: str = lexical_abs(cwd, o.archive)
     for m in o.members {
         let fs_path: str = if o.directory == "." { m.clone() } else { std.path.join(o.directory, m) }
-        let arc: str = if m == "." { "" } else if m.starts_with("./") { m[2u64..m.len()].clone() } else { m.clone() }
-        add_zip_path(mut ar, fs_path, arc, o.recursive, o.verbose, o.archive)?
+        if lexical_abs(cwd, fs_path) == archive_abs { continue }
+        let arc: str = if m == "." { "" } else { sanitize_arc(m)? }
+        add_zip_path(mut ar, fs_path, arc, o.recursive, o.verbose, archive_abs, cwd)?
     }
     let data: Vec<u8> = zip.Archive.to_bytes(ar)
     std.sys.Fs.write(o.archive, data) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }

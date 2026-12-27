@@ -68,33 +68,6 @@ pub fn parse_options(words: [str]) -> Options {
     o
 }
 
-pub fn normalize_text(text: str) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
-    let i: u64 = 0u64
-    while i < text.len() {
-        let b: u8 = text.byte(i)
-        if b == 10u8 && i + 1u64 < text.len() && text.byte(i + 1u64) == 12u8 {
-            i += 1u64
-            continue
-        }
-        out.push_byte(b)
-        i += 1u64
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-pub fn split_pages(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for p in text.split("\u{c}") {
-        out.push(p.clone())
-    }
-    if out.len() > 0u64 && out[out.len() - 1u64].len() == 0u64 {
-        let dropped: Option<str> = try { .Some(out.pop()?) } catch { std.NotFound { .. } => .None }
-        let _ = dropped
-    }
-    out
-}
-
 fn lower_ascii(s: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
     let i: u64 = 0u64
@@ -106,10 +79,9 @@ fn lower_ascii(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn find_lines(text: str, needle: str) -> Vec<(u64, str)> {
+pub fn find_lines_pages(pages: [str], needle: str) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = []
     let low_needle: str = lower_ascii(needle)
-    let pages: Vec<str> = split_pages(text)
     for pi in 0..pages.len() {
         for line in pages[pi].lines() {
             if lower_ascii(line).contains(low_needle) {
@@ -120,6 +92,14 @@ pub fn find_lines(text: str, needle: str) -> Vec<(u64, str)> {
     out
 }
 
+pub fn strip_page_terminator(raw: str) -> str {
+    let n: u64 = raw.len()
+    if n == 0u64 { return raw.clone() }
+    let end: u64 = if raw.byte(n - 1u64) == 12u8 { n - 1u64 } else { n }
+    let trimmed: u64 = if end > 0u64 && raw.byte(end - 1u64) == 10u8 { end - 1u64 } else { end }
+    raw[0..trimmed].clone()
+}
+
 fn write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(text)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
 }
@@ -128,21 +108,27 @@ fn read_pdf_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
 }
 
-pub fn extract_pdf(data: [u8]) -> Result<str, str> {
-    let res: Result<str, pdf.Error> = try {
-        .Ok(extract_inner(data)?)
+pub fn extract_pdf_pages(data: [u8]) -> Result<Vec<str>, str> {
+    let res: Result<Vec<str>, pdf.Error> = try {
+        .Ok(extract_pages_inner(data)?)
     } catch {
         e => .Err(e),
     }
     match res { .Ok(v) => .Ok(v), .Err(e) => .Err(pdf.format_pdf_error(e)) }
 }
 
-fn extract_inner(data: [u8]) -> str fails { pdf.Error } {
+fn extract_pages_inner(data: [u8]) -> Vec<str> fails { pdf.Error } {
     let doc: pdf.Doc = pdf.parse_doc(data)?
     let pages: Vec<pdf.PageInfo> = pdf.collect_pages(data, mut doc)?
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
-    pdf.extract_all_text(data, mut doc, pages.view_of(), mut out)?
-    std.text.from_utf8_lossy(out.view_of())
+    let out: Vec<str> = Vec.with_capacity(pages.len())
+    for i in 0..pages.len() {
+        let single: Vec<pdf.PageInfo> = pages.slice(i, i + 1u64)
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+        pdf.extract_all_text(data, mut doc, single.view_of(), mut buf)?
+        let raw: str = std.text.from_utf8_lossy(buf.view_of())
+        out.push(strip_page_terminator(raw))
+    }
+    out
 }
 
 fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -162,17 +148,16 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         .Some(v) => v,
         .None => { std.sys.Stdio.eprintln("bview: cannot read ${o.path}"); return 1u8 },
     }
-    let extracted: Result<str, str> = extract_pdf(data.view_of())
-    let text: str = match extracted {
-        .Ok(v) => normalize_text(v),
+    let extracted: Result<Vec<str>, str> = extract_pdf_pages(data.view_of())
+    let pages: Vec<str> = match extracted {
+        .Ok(v) => v,
         .Err(e) => { std.sys.Stdio.eprintln("bview: cannot parse PDF ${o.path}: ${e}"); return 1u8 },
     }
     if o.info {
-        let pages: Vec<str> = split_pages(text)
         return write_stdout("${o.path}: ${pages.len()} pages\n")
     }
     if o.search.len() > 0u64 {
-        let hits: Vec<(u64, str)> = find_lines(text, o.search)
+        let hits: Vec<(u64, str)> = find_lines_pages(pages.view_of(), o.search)
         let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
         for h in hits {
             let p: u64 = h.0
@@ -182,7 +167,6 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         return write_stdout(std.text.from_utf8_lossy(out.view_of()))
     }
     if o.page > 0u64 {
-        let pages: Vec<str> = split_pages(text)
         if o.page > pages.len() {
             std.sys.Stdio.eprintln("bview: page ${o.page} is out of range (${pages.len()} pages)")
             return 1u8
@@ -190,7 +174,12 @@ fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let idx: u64 = o.page - 1u64
         return write_stdout(pages[idx].clone())
     }
-    write_stdout(text)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
+    for page in pages {
+        out.push_str(page)
+        out.push_byte(12u8)
+    }
+    write_stdout(std.text.from_utf8_lossy(out.view_of()))
 }
 
 pub fn main() -> u8 {

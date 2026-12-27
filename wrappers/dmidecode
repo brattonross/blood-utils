@@ -2,13 +2,85 @@
 self=$0
 case $self in
     */*) here=${self%/*} ;;
-    *) here=$HOME/.local/bin ;;
+    *)
+        self=$(command -v "$self" 2>/dev/null) || self=$0
+        case $self in
+            */*) here=${self%/*} ;;
+            *) here= ;;
+        esac
+        ;;
 esac
-if [ "$#" -ge 2 ] && { [ "$1" = "-s" ] || [ "$1" = "--string" ]; }; then
-    "$here/bdmi" -s "$2"
-    rc=$?
-    if [ "$rc" -eq 0 ]; then
-        exit 0
+find_bin() {
+    _name=$1
+    if [ -n "$here" ] && [ -x "$here/$_name" ]; then
+        printf '%s\n' "$here/$_name"
+        return 0
+    fi
+    command -v "$_name" 2>/dev/null
+}
+run_system() {
+    _tool=$1
+    shift
+    _old_ifs=$IFS
+    IFS=:
+    for _dir in ${PATH:-/usr/bin:/bin}; do
+        [ -n "$_dir" ] || _dir=.
+        _candidate=$_dir/$_tool
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            IFS=$_old_ifs
+            exec "$_candidate" "$@"
+        fi
+    done
+    IFS=$_old_ifs
+    for _candidate in "/usr/bin/$_tool" "/usr/local/bin/$_tool" "/bin/$_tool"; do
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            exec "$_candidate" "$@"
+        fi
+    done
+    printf '%s: %s: command not found\n' "$0" "$_tool" >&2
+    exit 127
+}
+parse_string() {
+    field=
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            -q|--quiet)
+                shift
+                ;;
+            -s|--string|-qs)
+                shift
+                [ "$#" -gt 0 ] || return 2
+                [ -z "$field" ] || return 2
+                field=$1
+                shift
+                ;;
+            -s?*)
+                [ -z "$field" ] || return 2
+                field=${1#-s}
+                shift
+                ;;
+            --string=*)
+                [ -z "$field" ] || return 2
+                field=${1#--string=}
+                [ -n "$field" ] || return 2
+                shift
+                ;;
+            *)
+                return 2
+                ;;
+        esac
+    done
+    [ -n "$field" ] || return 2
+    printf '%s\n' "$field"
+}
+if field=$(parse_string "$@"); then
+    bdmi=$(find_bin bdmi) || bdmi=
+    if [ -n "$bdmi" ]; then
+        "$bdmi" -s "$field"
+        status=$?
+        if [ "$status" -eq 0 ]; then
+            exit 0
+        fi
     fi
 fi
-exec /usr/bin/dmidecode "$@"
+run_system dmidecode "$@"

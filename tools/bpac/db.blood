@@ -9,6 +9,7 @@ pub struct Record {
     pub version: str = "",
     pub depends: Vec<str> = [],
     pub provides: Vec<str> = [],
+    pub groups: Vec<str> = [],
 }
 
 pub struct Db {
@@ -47,6 +48,8 @@ pub fn parse_desc(text: str) -> Record {
             rec.depends.push(line.clone())
         } else if section == "PROVIDES" {
             rec.provides.push(line.clone())
+        } else if section == "GROUPS" {
+            rec.groups.push(line.clone())
         }
     }
     rec

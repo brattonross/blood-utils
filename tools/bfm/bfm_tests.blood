@@ -65,6 +65,83 @@ test "contains_ci and lower_ascii" {
     assert contains_ci("foo", "")
     assert !contains_ci("foo", "bar")
 }
+test "previews files larger than the read limit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t")?
+        let big: Vec<u8> = Vec.with_capacity(70_000u64)
+        for _ in 0..70_000u64 { big.push(97u8) }
+        std.sys.Fs.write("/t/big.txt", big)?
+        let u: Ui = Ui { cwd: "/t" }
+        u.entries.push(Entry { name: "big.txt", is_dir: false, is_link: false })
+        u.view.push(0u64)
+        refresh_preview(mut u)
+        assert u.preview.len() == 1u64
+        assert u.preview[0] != "[unreadable]"
+        assert u.preview[0].len() == 65_536u64
+    }
+}
+
+test "symlinked directories are classified as directories and can be entered" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t/real")?
+        std.sys.write_text("/t/real/inner.txt", "inside")?
+        std.sys.Fs.symlink("/t/real", "/t/link")?
+        let u: Ui = ui_new("/t", false, 80u64, 20u64)
+        let found: bool = false
+        let pos: u64 = 0u64
+        while pos < u.view.len() {
+            let e: Entry = u.entries[u.view[pos]]
+            if e.name == "link" {
+                assert e.is_dir && e.is_link
+                found = true
+                u.cursor = pos
+            }
+            pos += 1u64
+        }
+        assert found
+        assert ui_on_event(mut u, terminal.Event.Key { code: terminal.KEY_ENTER, mods: 0u8, kind: terminal.KEY_PRESS }) is .None
+        assert u.cwd == "/t/link"
+        assert u.entries.len() == 1u64 && u.entries[0].name == "inner.txt"
+    }
+}
+
+test "parent_path handles roots, relative paths and dot starts" {
+    assert parent_path("/a/b") == "/a"
+    assert parent_path("/") == "/"
+    assert parent_path(".") == "."
+    assert parent_path("foo") == "."
+    provide { std.sys.SystemFs } {
+        let start: str = resolve_start_path(".")
+        assert start.len() > 0u64 && start.starts_with("/")
+        assert resolve_start_path("/tmp") == "/tmp"
+    }
+}
+
+test "spawn_open_with reports failures and detaches long-running launchers" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfm-open")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root: str = std.r#test.TempDir.path(td)
+        let ok_script: str = std.path.join(root, "ok.sh")
+        let fail_script: str = std.path.join(root, "fail.sh")
+        let slow_script: str = std.path.join(root, "slow.sh")
+        let marker: str = std.path.join(root, "marker")
+        std.sys.write_text(ok_script, "exit 0\n")?
+        std.sys.write_text(fail_script, "exit 1\n")?
+        std.sys.write_text(slow_script, "sleep 1\ntouch ${marker}\n")?
+        assert spawn_open_with("/bin/sh", ok_script)
+        assert !spawn_open_with("/bin/sh", fail_script)
+        assert spawn_open_with("/bin/sh", slow_script)
+        let wait_cmd: std.sys.Command = std.sys.command("/bin/sh")
+        std.sys.arg(mut wait_cmd, "-c")
+        std.sys.arg(mut wait_cmd, "i=0; while [ ! -e \"$$1\" ] && [ \"$$i\" -lt 40 ]; do i=$$((i+1)); sleep 0.05; done; [ -e \"$$1\" ]")
+        std.sys.arg(mut wait_cmd, "sh")
+        std.sys.arg(mut wait_cmd, marker)
+        let waited: std.sys.Output = std.sys.Process.run_status(wait_cmd)?
+        assert waited.status is std.sys.Exit.Code { code: 0u8 }
+    }
+}
+
 priv fn fuzz_text(mut t: std.Tape) -> str {
     let alphabet: str = "abcXYZ012/-._ \t\n\u{1b}[m\\"
     let n: u64 = t.pick(64u64)

@@ -2,16 +2,80 @@
 self=$0
 case $self in
     */*) here=${self%/*} ;;
-    *) here=$HOME/.local/bin ;;
+    *)
+        self=$(command -v "$self" 2>/dev/null) || self=$0
+        case $self in
+            */*) here=${self%/*} ;;
+            *) here= ;;
+        esac
+        ;;
 esac
-if [ "$#" -eq 0 ]; then
-    exec /usr/bin/man "$@"
-fi
+find_bin() {
+    _name=$1
+    if [ -n "$here" ] && [ -x "$here/$_name" ]; then
+        printf '%s\n' "$here/$_name"
+        return 0
+    fi
+    command -v "$_name" 2>/dev/null
+}
+run_system() {
+    _tool=$1
+    shift
+    _old_ifs=$IFS
+    IFS=:
+    for _dir in ${PATH:-/usr/bin:/bin}; do
+        [ -n "$_dir" ] || _dir=.
+        _candidate=$_dir/$_tool
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            IFS=$_old_ifs
+            exec "$_candidate" "$@"
+        fi
+    done
+    IFS=$_old_ifs
+    for _candidate in "/usr/bin/$_tool" "/usr/local/bin/$_tool" "/bin/$_tool"; do
+        if [ -x "$_candidate" ] && [ ! "$_candidate" -ef "$0" ]; then
+            exec "$_candidate" "$@"
+        fi
+    done
+    printf '%s: %s: command not found\n' "$0" "$_tool" >&2
+    exit 127
+}
+man_section() {
+    case $1 in
+        n|l) return 0 ;;
+        [0-9]|[0-9][a-z0-9]|[0-9][a-z0-9][a-z0-9]|[0-9][a-z0-9][a-z0-9][a-z0-9]|[0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9]|[0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9][a-z0-9]) return 0 ;;
+    esac
+    return 1
+}
+count=0
+first=
 for arg in "$@"; do
-    case "$arg" in
-        -k|-f|-a|-l|-K|-P|-C|-S|-T|-H|-B|-I|-d|-D|-R|-L|--apropos|--whatis|--all|--local-file|--global-apropos|--pager|--config-file|--sections|--troff-device|--html|--browser|--ditroff|--debug|--warnings|--recode|--locale|--help|--usage)
-            exec /usr/bin/man "$@"
+    case $arg in
+        -w|--where)
+            continue
+            ;;
+        -*)
+            run_system man "$@"
             ;;
     esac
+    count=$((count + 1))
+    if [ "$count" -eq 1 ]; then
+        first=$arg
+    fi
 done
-exec "$here/bman" "$@"
+if [ "$count" -eq 0 ] || [ "$count" -gt 2 ]; then
+    run_system man "$@"
+fi
+if [ "$count" -eq 2 ] && ! man_section "$first"; then
+    run_system man "$@"
+fi
+bman=$(find_bin bman) || bman=
+if [ -z "$bman" ]; then
+    run_system man "$@"
+fi
+"$bman" "$@"
+status=$?
+if [ "$status" -eq 2 ]; then
+    run_system man "$@"
+fi
+exit "$status"

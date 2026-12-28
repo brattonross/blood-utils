@@ -23,7 +23,7 @@ priv enum Node {
     Path { pat: str, fold: bool },
     Type { types: Vec<u8> },
     Empty,
-    Size { cmp: i8, units: u64, bytes: bool },
+    Size { cmp: i8, count: u64, unit: u64, bytes: bool },
     Not { inner: u64 },
     And { left: u64, right: u64 },
     Or { left: u64, right: u64 },
@@ -155,7 +155,7 @@ priv fn parse_depth(w: str, value: str) -> u64 fails { Fault } {
     }
 }
 
-priv fn parse_size_spec(value: str) -> (i8, u64, bool) fails { Fault } {
+priv fn parse_size_spec(value: str) -> (i8, u64, u64, bool) fails { Fault } {
     if value.len == 0u64 { fail Fault.Usage { msg: "find -size requires a value" } }
     let i: u64 = 0u64
     let cmp: i8 = if value.byte(0u64) == '+' { i = 1u64; 1i8 }
@@ -177,7 +177,7 @@ priv fn parse_size_spec(value: str) -> (i8, u64, bool) fails { Fault } {
             else if c == 'G' { 1073741824u64 }
             else { fail Fault.Usage { msg: "invalid -size value '$value'" } }
         }
-    (cmp, n * unit, i < value.len && value.byte(value.len - 1u64) == 'c')
+    (cmp, n, unit, i < value.len && value.byte(value.len - 1u64) == 'c')
 }
 
 priv fn parse_or(mut p: Parser) -> u64 fails { Fault } {
@@ -277,9 +277,9 @@ priv fn parse_term(mut p: Parser) -> u64 fails { Fault } {
     }
     if w == "-size" {
         if p.pos >= p.words.len() { fail Fault.Usage { msg: "find -size requires a value" } }
-        let spec: (i8, u64, bool) = parse_size_spec(p.words[p.pos])?
+        let spec: (i8, u64, u64, bool) = parse_size_spec(p.words[p.pos])?
         p.pos += 1u64
-        return push_node(mut p, Node.Size { cmp: spec.0, units: spec.1, bytes: spec.2 })
+        return push_node(mut p, Node.Size { cmp: spec.0, count: spec.1, unit: spec.2, bytes: spec.3 })
     }
     if w == "-print" {
         p.actions = true
@@ -850,9 +850,8 @@ priv fn substitute_arg(a: str, path: str) -> str {
 
 priv fn run_exec(argv: Vec<str>, path: str, dir_mode: bool) -> bool needs { std.sys.Process, std.sys.Stdio } {
     let shown: str = if dir_mode {
-        let d: str = dirname_of(path)
         let base_slash: u64 = base_range(std.bytes.of_str(path).view_of()).0
-        if d == "." { "./${path[base_slash..path.len]}" } else { "${d}/${path[base_slash..path.len]}" }
+        "./${path[base_slash..path.len]}"
     } else { path.clone() }
     let cmd: std.sys.Command = std.sys.command(substitute_arg(argv[0].clone(), shown))
     for k in 1..argv.len() {
@@ -902,12 +901,12 @@ priv fn eval_node(nodes: [Node], idx: u64, path: str, root: str, depth: u64, fol
                 m.size == 0u64
             }
         },
-        .Size { cmp, units, bytes } => {
+        .Size { cmp, count, unit, bytes } => {
             let Option.Some(m) = meta_for(path, follow) else { return false }
-            let n: u64 = if bytes { m.size } else if units == 0u64 { 0u64 } else { (m.size + units - 1u64) / units }
-            if cmp > 0i8 { n > units }
-            else if cmp < 0i8 { n < units }
-            else { n == units }
+            let n: u64 = if bytes { m.size } else if unit == 0u64 { 0u64 } else { (m.size + unit - 1u64) / unit }
+            if cmp > 0i8 { n > count }
+            else if cmp < 0i8 { n < count }
+            else { n == count }
         },
         .Not { inner } => !eval_node(nodes, inner, path, root, depth, follow),
         .And { left, right } => {

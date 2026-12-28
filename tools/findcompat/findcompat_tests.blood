@@ -56,12 +56,12 @@ test "parse_query rejects unsupported expressions and missing values" {
 }
 
 test "size specs parse to comparisons and byte units" {
-    let s1: (i8, u64, bool) = parse_size_spec("+10k")?
-    assert s1.0 == 1i8 && s1.1 == 10240u64 && !s1.2
-    let s2: (i8, u64, bool) = parse_size_spec("-512c")?
-    assert s2.0 == -1i8 && s2.1 == 512u64 && s2.2
-    let s3: (i8, u64, bool) = parse_size_spec("1")?
-    assert s3.0 == 0i8 && s3.1 == 512u64
+    let s1: (i8, u64, u64, bool) = parse_size_spec("+10k")?
+    assert s1.0 == 1i8 && s1.1 == 10u64 && s1.2 == 1024u64 && !s1.3
+    let s2: (i8, u64, u64, bool) = parse_size_spec("-512c")?
+    assert s2.0 == -1i8 && s2.1 == 512u64 && s2.2 == 1u64 && s2.3
+    let s3: (i8, u64, u64, bool) = parse_size_spec("1")?
+    assert s3.0 == 0i8 && s3.1 == 1u64 && s3.2 == 512u64 && !s3.3
 }
 
 test "glob matching handles case, slashes and brackets" {

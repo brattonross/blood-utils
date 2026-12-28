@@ -50,6 +50,10 @@ test "parse_tar handles clusters, -C and strip-components" {
     assert old_style.mode is .Some(.List) && old_style.archive == "a.tar.gz" && old_style.format is .Gzip
     let out_style: TarOpts = parse_tar(words(["xzOf", "a.tar.xz", "pkg/desc"]))?
     assert out_style.mode is .Some(.Extract) && out_style.to_stdout && out_style.members.len() == 1u64
+    let stdin_style: TarOpts = parse_tar(words(["xJ"]))?
+    assert stdin_style.mode is .Some(.Extract) && stdin_style.archive == "-" && stdin_style.format is .Xz
+    let stdin_f: TarOpts = parse_tar(words(["-xf", "-"]))?
+    assert stdin_f.archive == "-"
 }
 
 test "parse_unzip handles -d, -o/-n and actions" {

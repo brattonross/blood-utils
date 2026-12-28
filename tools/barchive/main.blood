@@ -231,8 +231,14 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
             o.members.push(a)
         }
     }
-    if o.archive.len() == 0u64 { fail Fault.Usage { msg: "barchive: tar archive path required (-f ARCHIVE)" } }
     if o.mode is .None { fail Fault.Usage { msg: "barchive: tar requires -x, -t or -c" } }
+    if o.archive.len() == 0u64 {
+        if o.mode is .Some(.Extract) || o.mode is .Some(.List) {
+            o.archive = "-"
+        } else {
+            fail Fault.Usage { msg: "barchive: tar archive path required (-f ARCHIVE)" }
+        }
+    }
     o
 }
 
@@ -902,16 +908,29 @@ pub fn create_tar(o: TarOpts) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } f
     std.sys.Fs.write(o.archive, packed) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
 }
 
+priv fn read_archive(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if path == "-" {
+        let raw: std.bytes.Bytes = try {
+            std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+        } catch {
+            std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" },
+        }
+        std.bytes.Bytes.into_vec(move raw)
+    } else {
+        std.sys.Fs.read(path) catch { std.sys.IoError { kind, path: p } => fail Fault.Fail { msg: "$p: $kind" } }
+    }
+}
+
 pub fn run_tar(args: Vec<str>) -> () needs { std.sys.Fs, std.sys.Stdio, std.os.Libc, XzSys } fails { Fault } {
     let o: TarOpts = parse_tar(args)?
     match o.mode {
         .Some(.Create) => create_tar(o)?,
         .Some(.Extract) => {
-            let data: Vec<u8> = std.sys.Fs.read(o.archive) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+            let data: Vec<u8> = read_archive(o.archive)?
             extract_tar(data, o.archive, o)?
         },
         .Some(.List) => {
-            let data: Vec<u8> = std.sys.Fs.read(o.archive) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+            let data: Vec<u8> = read_archive(o.archive)?
             list_tar(data, o.archive, o.strip, o.members.view_of(), o.verbose)?
         },
         .None => fail Fault.Usage { msg: "barchive: tar requires -x, -t or -c" },

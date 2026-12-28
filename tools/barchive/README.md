@@ -16,7 +16,7 @@ blood build barchive.main -o barchive
 ./barchive zip -r -C src bundle.zip .
 ```
 
-- Tar: create uncompressed, gzip, xz, zstd and lz4; extract/list uncompressed, gzip, xz, zstd, lz4 and `.br` Brotli. Creation rejects bzip2 and Brotli extensions instead of writing mislabeled data. Files, directories, symlinks, hardlinks and modes; creation records uid/gid/mtime and extraction restores file/symlink/directory mtimes. xz uses liblzma with a pure-Blood fallback. No bzip2 yet.
+- Tar: create uncompressed, gzip, xz, zstd and lz4; extract/list uncompressed, gzip, xz, zstd, lz4 and `.br` Brotli. Accepts GNU old-style option bundles such as `tzf` and `xzOf`, and `-O`/`--to-stdout` extraction to stdout. Creation rejects bzip2 and Brotli extensions instead of writing mislabeled data. Files, directories, symlinks, hardlinks and modes; creation records uid/gid/mtime and extraction restores file/symlink/directory mtimes. xz uses liblzma with a pure-Blood fallback. No bzip2 yet.
 - Zip: create recursively (`zip [-r] [-C DIR] ARCHIVE PATH...`), extract, list, test (`-t`) and pipe (`-p`), stored and deflate, Unix modes/symlinks, overwrite (`-o`) / no-clobber (`-n`).
 - Path traversal (`..`, absolute paths, backslashes) is rejected, and extraction refuses entries whose parent path is an existing or archive-created symlink.
 

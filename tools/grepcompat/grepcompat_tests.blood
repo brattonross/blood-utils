@@ -63,6 +63,14 @@ test "translate converts GNU BRE patterns, includes, exclude-dirs and -I" {
     assert e.len() == 2u64 && e[0] == "foo|bar" && e[1] == "f"
     let g: Vec<str> = translate(words(["-RIn", "alpha", "."]))
     assert g.len() == 4u64 && g[0] == "-L" && g[1] == "-n" && g[2] == "alpha" && g[3] == "."
+    let ig: Vec<str> = translate(words(["-I", "alpha", "f"]))
+    assert ig.len() == 2u64 && ig[0] == "alpha" && ig[1] == "f"
+    let ds: Vec<str> = translate(words(["-d", "skip", "alpha", "f"]))
+    assert ds.len() == 2u64 && ds[0] == "alpha" && ds[1] == "f"
+    let ex: Vec<str> = translate(words(["--exclude-from=pat.txt", "alpha", "f"]))
+    assert ex.len() == 4u64 && ex[0] == "--ignore-file" && ex[1] == "pat.txt"
+    let gs: Vec<str> = translate(words(["--group-separator=---", "--no-group-separator", "alpha", "f"]))
+    assert gs.contains("--context-separator") && gs.contains("---") && gs.contains("--no-context-separator")
     let h: Vec<str> = translate(words(["-rn", "alpha", ".", "--include=*.blood", "--exclude-dir=out"]))
     assert h.len() == 9u64 && h[0] == "-n" && h[1] == "alpha" && h[2] == "." && h[3] == "-g" && h[4] == "*.blood" && h[5] == "-g" && h[6] == "!out/**" && h[7] == "-g" && h[8] == "!**/out/**"
     let k: Vec<str> = translate(words(["\\(foo\\) \\1", "f"]))
@@ -74,14 +82,14 @@ test "preflight rejects missing operands and unsupported forms" {
     assert m1 is .Some(msg) && msg.contains("requires an argument")
     let m2: Option<str> = preflight_error(words(["--regexp"]))
     assert m2 is .Some(msg) && msg.contains("requires an argument")
-    let m3: Option<str> = preflight_error(words(["-d", "skip", "foo"]))
-    assert m3 is .Some(msg) && msg.contains("unsupported")
-    let m4: Option<str> = preflight_error(words(["-Dskip", "foo"]))
-    assert m4 is .Some(msg) && msg.contains("unsupported")
-    let m5: Option<str> = preflight_error(words(["-I", "foo"]))
-    assert m5 is .Some(msg) && msg.contains("unsupported")
-    let m6: Option<str> = preflight_error(words(["--binary-files=without-match", "foo"]))
-    assert m6 is .Some(msg) && msg.contains("unsupported")
+    assert preflight_error(words(["-d", "skip", "foo"])).is_none()
+    assert preflight_error(words(["-Dskip", "foo"])).is_none()
+    assert preflight_error(words(["-I", "foo"])).is_none()
+    assert preflight_error(words(["--binary-files=without-match", "foo"])).is_none()
+    assert preflight_error(words(["--directories=skip", "foo"])).is_none()
+    assert preflight_error(words(["--devices=skip", "foo"])).is_none()
+    let m3: Option<str> = preflight_error(words(["-d"]))
+    assert m3 is .Some(msg) && msg.contains("requires an argument")
     assert preflight_error(words(["-e", "foo", "f"])).is_none()
     assert preflight_error(words(["--regexp=foo", "f"])).is_none()
     assert preflight_error(words(["--binary-files=text", "foo", "f"])).is_none()

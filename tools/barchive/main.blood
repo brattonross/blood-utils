@@ -39,6 +39,7 @@ struct TarOpts {
     strip: u64 = 0u64,
     verbose: bool = false,
     overwrite: bool = true,
+    to_stdout: bool = false,
     format: ArchiveFmt = .Auto,
     members: Vec<str> = [],
 }
@@ -139,9 +140,17 @@ priv fn need_next(args: [str], i: u64, flag: str) -> (str, u64) fails { Fault } 
 priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
     let o: TarOpts = TarOpts {}
     let after: bool = false
+    let normalized: Vec<str> = Vec.with_capacity(args.len() + 1u64)
+    if args.len() > 0u64 && args[0].len() > 0u64 && args[0].byte(0u64) != '-' {
+        normalized.push("-${args[0]}")
+        for k in 1..args.len() { normalized.push(args[k].clone()) }
+    } else {
+        for w in args.view_of() { normalized.push(w.clone()) }
+    }
+    let words: [str] = normalized.view_of()
     let i: u64 = 0u64
-    while i < args.len() {
-        let a: str = args[i].clone()
+    while i < words.len() {
+        let a: str = words[i].clone()
         i += 1u64
         if !after && a == "--" { after = true; continue }
         if !after && (a == "-h" || a == "--help") { fail Fault.Help { msg: HELP } }
@@ -155,10 +164,11 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
         if !after && a == "--bzip2" { fail Fault.Usage { msg: "barchive: bzip2 is not supported yet" } }
         if !after && a == "--list" { o.mode = .Some(.List); continue }
         if !after && a == "--verbose" { o.verbose = true; continue }
+        if !after && (a == "--to-stdout" || a == "--stdout") { o.to_stdout = true; continue }
         if !after && a == "--overwrite" { o.overwrite = true; continue }
-        if !after && (a == "--no-same-owner" || a == "--no-same-permissions" || a == "--no-overwrite-dir") { continue }
+        if !after && (a == "--no-same-owner" || a == "--same-owner" || a == "--no-same-permissions" || a == "--same-permissions" || a == "--no-overwrite-dir" || a == "--preserve-permissions" || a == "--touch" || a == "--keep-old-files" || a == "--wildcards" || a == "--no-wildcards" || a == "--anchored" || a == "--no-anchored" || a == "--no-recursion") { continue }
         if !after && a == "--strip-components" {
-            let pair: (str, u64) = need_next(args.view_of(), i, a)?
+            let pair: (str, u64) = need_next(words, i, a)?
             i = pair.1
             o.strip = parse_num(pair.0, "--strip-components")?
             continue
@@ -168,7 +178,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
             continue
         }
         if !after && a == "--file" {
-            let pair: (str, u64) = need_next(args.view_of(), i, a)?
+            let pair: (str, u64) = need_next(words, i, a)?
             i = pair.1
             o.archive = pair.0
             continue
@@ -178,7 +188,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
             continue
         }
         if !after && a == "--directory" || (!after && a == "-C") {
-            let pair: (str, u64) = need_next(args.view_of(), i, a)?
+            let pair: (str, u64) = need_next(words, i, a)?
             i = pair.1
             o.directory = pair.0
             continue
@@ -191,9 +201,11 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
                 else if c == 't' { o.mode = .Some(.List) }
                 else if c == 'c' { o.mode = .Some(.Create) }
                 else if c == 'v' { o.verbose = true }
+                else if c == 'O' { o.to_stdout = true }
                 else if c == 'z' { o.format = .Gzip }
                 else if c == 'J' { o.format = .Xz }
                 else if c == 'j' { fail Fault.Usage { msg: "barchive: bzip2 is not supported yet" } }
+                else if c == 'p' || c == 'm' || c == 's' || c == 'a' || c == 'i' || c == 'k' { () }
                 else if c == 'f' || c == 'C' {
                     if j + 1u64 < a.len() {
                         let val: str = a[j + 1u64..a.len()].clone()
@@ -201,7 +213,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
                         j = a.len()
                         continue
                     }
-                    let pair: (str, u64) = need_next(args.view_of(), i, "-${std.text.from_scalar(c.to_u32())}")?
+                    let pair: (str, u64) = need_next(words, i, "-${std.text.from_scalar(c.to_u32())}")?
                     i = pair.1
                     if c == 'f' { o.archive = pair.0 } else { o.directory = pair.0 }
                     j = a.len()
@@ -213,7 +225,7 @@ priv fn parse_tar(args: Vec<str>) -> TarOpts fails { Fault } {
             }
             continue
         }
-        if o.archive.len() == 0u64 && !after && args[i - 1u64].byte(0u64) == '-' {
+        if o.archive.len() == 0u64 && !after && words[i - 1u64].byte(0u64) == '-' {
             o.archive = a
         } else {
             o.members.push(a)
@@ -560,6 +572,12 @@ pub fn extract_tar(data: Vec<u8>, archive_name: str, o: TarOpts) needs { std.sys
                 let rel: str = path_ok_and_strip(h.path, o.strip)?
                 if rel.len == 0u64 || !member_selected(rel, o.members.view_of()) { continue }
                 mark_matched(mut matched, rel, o.members.view_of())
+                if o.to_stdout {
+                    if h.kind is .Regular {
+                        std.sys.Stdio.write_out(content.view_of()) catch { std.sys.IoError { kind, path } => fail Fault.Fail { msg: "$path: $kind" } }
+                    }
+                    continue
+                }
                 check_safe_parents(o.directory, rel)?
                 let dst: str = dest_path(o.directory, rel)
                 match h.kind {

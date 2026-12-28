@@ -1,8 +1,9 @@
 # findcompat
 
-Blood front-end that translates common GNU `find` expressions to `bfd` arguments and execs
-`bfd`. Unsupported expressions exit 2 before output so the `find` shim can fall back to GNU
-`find`.
+Blood front-end that walks with `bfd` and evaluates common GNU `find` expressions, including
+`-name`/`-iname`, `-path`/`-ipath`, `-type`, `-maxdepth`/`-mindepth`, `-not`, `-o`/`-or`,
+parentheses, `-empty`, `-size`, `-print`/`-print0`, `-printf`, and `-exec ... ;`. Unsupported
+expressions exit 2 before output so the `find` shim can fall back to GNU `find`.
 
 Run from the repository root:
 

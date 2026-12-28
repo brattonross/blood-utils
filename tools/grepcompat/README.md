@@ -11,8 +11,9 @@ grep -E 'a|b' file
 ```
 
 Handles common grep flags (`-E`, `-F`, `-P`, `-G`, `-r`, `-R`, `-I`, `-s`, `-h`, `-L`, `-z`, `-Z`,
-`--include`, `--exclude`, `--exclude-dir`, `--color`, etc.) and translates GNU BRE syntax such as
-`\|`, `\(...\)`, `\+`, `\?`, and `\{m,n\}`.
+`-d skip`, `-D skip`, `--include`, `--exclude`, `--exclude-dir`, `--exclude-from`,
+`--binary-files`, `--directories`, `--devices`, `--group-separator`, `--color`, etc.) and
+translates GNU BRE syntax such as `\|`, `\(...\)`, `\+`, `\?`, and `\{m,n\}`.
 
 ## Test and benchmark
 

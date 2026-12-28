@@ -25,6 +25,7 @@ priv struct Scan {
     mode: RegexMode,
     explicit: bool,
     recursive: bool,
+    dirs_skip: bool,
 }
 
 priv fn short_takes_value(c: u8) -> bool {
@@ -49,6 +50,7 @@ priv fn scan(words: [str]) -> Scan {
     let mode: RegexMode = .Basic
     let explicit: bool = false
     let recursive: bool = false
+    let dirs_skip: bool = false
     let after_dash: bool = false
     let i: u64 = 0u64
     while i < words.len {
@@ -71,6 +73,11 @@ priv fn scan(words: [str]) -> Scan {
             else if name == "--perl-regexp" { mode = .Pcre }
             else if name == "--recursive" || name == "--dereference-recursive" { recursive = true }
             else if name == "--regexp" || name == "--file" { explicit = true }
+            else if name == "--directories" {
+                let value: str = if eq < a.len { a[eq + 1u64..a.len].clone() } else if i + 1u64 < words.len { words[i + 1u64].clone() } else { "" }
+                if value == "skip" { dirs_skip = true }
+                else if value == "recurse" { recursive = true }
+            }
             if eq >= a.len && long_takes_value(name) {
                 i += 2u64
             } else {
@@ -89,6 +96,11 @@ priv fn scan(words: [str]) -> Scan {
                 if c == 'P' { mode = .Pcre; j += 1u64; continue }
                 if c == 'r' || c == 'R' { recursive = true; j += 1u64; continue }
                 if c == 'e' || c == 'f' { explicit = true }
+                if c == 'd' {
+                    let value: str = if j + 1u64 < a.len { a[j + 1u64..a.len].clone() } else if i + 1u64 < words.len { words[i + 1u64].clone() } else { "" }
+                    if value == "skip" { dirs_skip = true }
+                    else if value == "recurse" { recursive = true }
+                }
                 if short_takes_value(c) {
                     if j + 1u64 == a.len { skip_next = true }
                     break
@@ -100,7 +112,7 @@ priv fn scan(words: [str]) -> Scan {
         }
         i += 1u64
     }
-    Scan { mode, explicit, recursive }
+    Scan { mode, explicit, recursive, dirs_skip }
 }
 
 priv fn bracket_end(pat: str, start: u64) -> u64 {
@@ -297,16 +309,9 @@ priv fn preflight_error(words: [str]) -> Option<str> {
             let eq: u64 = std.bytes.find_byte(a, 0u64, a.len, 61u8)
             let name: str = if eq < a.len { a[0u64..eq].clone() } else { a.clone() }
             let has_val: bool = eq < a.len
-            if name == "--directories" || name == "--devices" {
-                return Option.Some("unsupported option '$name'")
-            }
-            if name == "--binary-files" {
+            if name == "--directories" || name == "--devices" || name == "--binary-files" {
                 if !has_val && i + 1u64 >= words.len {
-                    return Option.Some("option '--binary-files' requires an argument")
-                }
-                let value: str = if has_val { a[eq + 1u64..a.len].clone() } else { words[i + 1u64].clone() }
-                if value == "without-match" {
-                    return Option.Some("unsupported option '--binary-files=without-match'")
+                    return Option.Some("option '$name' requires an argument")
                 }
                 i += if has_val { 1u64 } else { 2u64 }
                 continue
@@ -328,10 +333,6 @@ priv fn preflight_error(words: [str]) -> Option<str> {
             let skip_next: bool = false
             while j < a.len {
                 let c: u8 = a.byte(j)
-                if c == 'd' || c == 'D' || c == 'I' {
-                    let one: str = std.text.from_scalar(c.to_u32())
-                    return Option.Some("unsupported option '-$one'")
-                }
                 if short_takes_value(c) {
                     if j + 1u64 == a.len { skip_next = true }
                     break
@@ -584,6 +585,47 @@ pub fn translate(words: [str]) -> Vec<str> {
                     ""
                 }
                 if value == "text" { out.push("-a") }
+                else if value == "binary" { out.push("--binary") }
+                i += 1u64
+                continue
+            }
+            if name == "--directories" || name == "--devices" || name == "--label" || name == "--initial-tab" || name == "--unix-byte-offsets" || name == "--no-group-separator" {
+                if name == "--no-group-separator" { out.push("--no-context-separator") }
+                if long_takes_value(name) {
+                    if has_val {
+                        i += 1u64
+                    } else if i + 1u64 < words.len {
+                        i += 2u64
+                    } else {
+                        i += 1u64
+                    }
+                    continue
+                }
+                i += 1u64
+                continue
+            }
+            if name == "--exclude-from" {
+                out.push("--ignore-file")
+                if has_val {
+                    out.push(val)
+                } else if i + 1u64 < words.len {
+                    i += 1u64
+                    out.push(words[i].clone())
+                }
+                i += 1u64
+                continue
+            }
+            if name == "--group-separator" {
+                let value: str = if has_val {
+                    val
+                } else if i + 1u64 < words.len {
+                    i += 1u64
+                    words[i].clone()
+                } else {
+                    ""
+                }
+                out.push("--context-separator")
+                out.push(value)
                 i += 1u64
                 continue
             }
@@ -666,6 +708,7 @@ pub fn translate(words: [str]) -> Vec<str> {
                     } else if c == 'f' {
                         out.push("-f")
                         out.push(value)
+                    } else if c == 'd' || c == 'D' {
                     } else {
                         out.push(short_flag(c))
                         out.push(value)
@@ -742,7 +785,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio,
     if !info.recursive {
         let files: Vec<str> = collect_file_operands(args.view_of(), info.explicit)
         for f in files {
-            if operand_is_dir(f) {
+            if operand_is_dir(f) && !info.dirs_skip {
                 std.sys.Stdio.eprintln("grepcompat: directory operand requires -r: $f")
                 return 2u8
             }

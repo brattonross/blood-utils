@@ -46,6 +46,10 @@ test "parse_tar handles clusters, -C and strip-components" {
     assert v is .Some(msg) && msg == "$VERSION\n"
     let z: ZipCreateOpts = parse_zip_create(words(["-r", "-C", "src", "out.zip", "a", "b"]))?
     assert z.recursive && z.directory == "src" && z.archive == "out.zip" && z.members.len() == 2u64
+    let old_style: TarOpts = parse_tar(words(["tzf", "a.tar.gz"]))?
+    assert old_style.mode is .Some(.List) && old_style.archive == "a.tar.gz" && old_style.format is .Gzip
+    let out_style: TarOpts = parse_tar(words(["xzOf", "a.tar.xz", "pkg/desc"]))?
+    assert out_style.mode is .Some(.Extract) && out_style.to_stdout && out_style.members.len() == 1u64
 }
 
 test "parse_unzip handles -d, -o/-n and actions" {
